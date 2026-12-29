@@ -662,3 +662,121 @@ test "draws clear config error instead of generations" {
     assert app.contains("TOML error at line 1")
     assert app.contains("/ to search")
 }
+
+priv fn sample_devenv(number: u64, project: str, store_path: str) -> nixgen.model.Generation {
+    nixgen.model.Generation {
+        kind: .Devenv
+        number
+        link_path: "${project}/.devenv/gc/shell"
+        store_path: store_path.clone()
+        date: "2026-12-29 12:00"
+        project: project.clone()
+    }
+}
+
+test "devenv tab renders project rows and cycles with tabs" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        st.devenv.push(sample_devenv(1u64, "/home/u/project/learn_c", "/nix/store/aaa-devenv-shell"))
+        st.devenv.push(sample_devenv(2u64, "/home/u/project/satrix", "/nix/store/bbb-devenv-shell"))
+        let app = tui.TestApp.new<Msg>(110, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Devenv (2)")
+        let three: u32 = '3'
+        let _ = handle_key(mut st, three, 0)
+        assert st.tab is .Devenv
+        assert active_len(st) == 2u64
+        let app2 = tui.TestApp.new<Msg>(110, 24)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("PROJECT")
+        assert app2.contains("learn_c")
+        assert app2.contains("satrix")
+        assert app2.contains("/nix/store/aaa-devenv-shell")
+        assert app2.contains("Devenv")
+        let l: u32 = 'l'
+        let _ = handle_key(mut st, l, 0)
+        assert st.tab is .System
+        let h: u32 = 'h'
+        let _ = handle_key(mut st, h, 0)
+        assert st.tab is .Devenv
+        let tab = terminal.KEY_TAB
+        let _ = handle_key(mut st, tab, 0)
+        assert st.tab is .System
+        let two: u32 = '2'
+        let _ = handle_key(mut st, two, 0)
+        assert st.tab is .Home
+    }
+}
+
+test "devenv tab supports search, mark, compare and why prompts" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.tab = .Devenv
+        st.devenv.push(sample_devenv(1u64, "/home/u/project/learn_c", "/nix/store/aaa-devenv-shell"))
+        st.devenv.push(sample_devenv(2u64, "/home/u/project/satrix", "/nix/store/bbb-devenv-shell"))
+        update_matches(mut st, true)
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "'satrix".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        assert active_len(st) == 1u64
+        assert active_generation(st, 0).project == "/home/u/project/satrix"
+        let app = tui.TestApp.new<Msg>(110, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("satrix")
+        assert !app.contains("learn_c")
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.search == ""
+        assert active_len(st) == 2u64
+        let space: u32 = ' '
+        let _ = handle_key(mut st, space, 0)
+        assert st.mark_number == .Some(1u64)
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.mode is .Insert
+        assert st.prompt_label == "Devenv satrix"
+        assert st.prompt_root == "/nix/store/bbb-devenv-shell"
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .Compare
+        assert st.compare.kind is .Devenv
+        assert st.compare.from_name == "satrix"
+        assert st.compare.to_name == "learn_c"
+        assert st.compare.from_store == "/nix/store/bbb-devenv-shell"
+        assert st.compare.to_store == "/nix/store/aaa-devenv-shell"
+        let app2 = tui.TestApp.new<Msg>(110, 24)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("satrix → learn_c")
+    }
+}
+
+test "devenv empty tab shows clear message" {
+    let st = State.new()
+    st.tab = .Devenv
+    let app = tui.TestApp.new<Msg>(90, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("No devenv environments found.")
+    assert app.contains("Devenv (0)")
+}
+
+test "devenv rows show loaded closure sizes" {
+    let st = State.new()
+    st.tab = .Devenv
+    st.devenv.push(sample_devenv(1u64, "/home/u/project/learn_c", "/nix/store/aaa-devenv-shell"))
+    update_matches(mut st, true)
+    st.pending_sizes.push("/nix/store/aaa-devenv-shell")
+    let app = tui.TestApp.new<Msg>(110, 20)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("…")
+    apply_size(mut st, "/nix/store/aaa-devenv-shell", 2687566696u64)
+    assert st.devenv[0].closure_size == .Some(2687566696u64)
+    let app2 = tui.TestApp.new<Msg>(110, 20)
+    app2.draw { mut v => draw(mut st, mut v) }
+    assert app2.contains("2.5 GiB")
+    assert !app2.contains("…")
+}

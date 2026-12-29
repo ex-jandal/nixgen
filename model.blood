@@ -5,12 +5,14 @@ namespace nixgen.model
 pub enum Kind {
     System
     Home
+    Devenv
 }
 
 pub fn Kind.label(k: Kind) -> str {
     match k {
         .System => "System"
         .Home => "Home"
+        .Devenv => "Devenv"
     }
 }
 
@@ -18,6 +20,7 @@ pub fn Kind.prefix(k: Kind) -> str {
     match k {
         .System => "system-"
         .Home => "home-manager-"
+        .Devenv => "devenv-"
     }
 }
 
@@ -33,6 +36,7 @@ pub struct Generation {
     pub booted: bool = false
     pub closure_size: Option<u64> = .None
     pub unique_size: Option<u64> = .None
+    pub project: str = ""
 }
 
 /// Parses `system-12-link` / `home-manager-5-link` for the matching kind.
@@ -433,7 +437,7 @@ pub fn search_generations(query: str, gens: [Generation]) -> Vec<u64> {
     let lines = Vec.with_capacity<str>(gens.len())
     for g in gens {
         let flags = markers(g)
-        lines.push("${g.number}  ${g.kind.label()} ${g.date} ${flags} ${g.store_path}")
+        lines.push("${g.number}  ${g.kind.label()} ${g.date} ${flags} ${g.project} ${g.link_path} ${g.store_path}")
     }
     let matcher = fuzzy.Matcher.new(.Smart)
     let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
@@ -512,4 +516,23 @@ pub fn parse_config(text: str) -> (Config, str) {
         },
     }
     (cfg, error)
+}
+
+/// Extracts the project root from a path under `<project>/.devenv/...`.
+pub fn devenv_project_root(path: str) -> Option<str> {
+    let needle = "/.devenv/"
+    let n = path.len()
+    let m = needle.len()
+    if n < m { return .None }
+    let last = n - m
+    for i in 0..=last {
+        let ok: bool = for j in 0..m {
+            if path.byte(i + j) != needle.byte(j) { break false }
+        } else { true }
+        if ok {
+            if i == 0 { return .None }
+            return .Some(path[..i].clone())
+        }
+    }
+    .None
 }

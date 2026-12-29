@@ -283,3 +283,24 @@ test "parses Home Manager module generated config fixture" {
         assert cfg.home_profile_dirs[1] == "/nix/var/nix/profiles/per-user/u"
     }
 }
+
+test "extracts devenv project roots from real paths" {
+    assert devenv_project_root("/home/u/project/learn_c/.devenv/gc/shell") == .Some("/home/u/project/learn_c")
+    assert devenv_project_root("/home/u/project/satrix/.devenv/bash-bash") == .Some("/home/u/project/satrix")
+    assert devenv_project_root("/nix/store/x-bash") == .None
+    assert devenv_project_root("/.devenv/gc/shell") == .None
+    assert devenv_project_root("") == .None
+}
+
+test "fuzzy search finds devenv project names" {
+    let gens: Vec<Generation> = [
+        Generation { kind: .Devenv, number: 1, link_path: "/home/u/proj/.devenv/gc/shell", store_path: "/nix/store/aaa-devenv-shell", date: "2026-12-29 12:00", project: "/home/u/proj" },
+        Generation { kind: .Devenv, number: 2, link_path: "/home/u/other/.devenv/gc/shell", store_path: "/nix/store/bbb-devenv-shell", date: "2026-12-28 11:00", project: "/home/u/other" },
+    ]
+    let hits = search_generations("proj", gens.view_of())
+    assert hits.len() >= 1 && hits[0] == 0u64
+    let exact = search_generations("'other", gens.view_of())
+    assert exact.len() == 1 && exact[0] == 1u64
+    assert Kind.label(.Devenv) == "Devenv"
+    assert parse_generation_name(.Devenv, "system-1-link") == .None
+}

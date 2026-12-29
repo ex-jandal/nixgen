@@ -337,6 +337,74 @@ pub fn fetch_gc_roots() -> Vec<nixgen.model.GcRoot> needs { std.sys.Fs } {
     roots
 }
 
+/// Discovers devenv environments from Devenv GC roots, one row per project.
+/// Prefers `.devenv/gc/shell`, then `.devenv/profile`, then the rooted path.
+pub fn fetch_devenv_generations() -> Vec<nixgen.model.Generation> needs { std.sys.Fs, std.sys.Clock } {
+    let roots = fetch_gc_roots()
+    let projects = Vec.new<str>()
+    for i in 0..roots.len() {
+        let r = roots[i].clone()
+        if r.kind is .Devenv {
+            let .Some(proj) = nixgen.model.devenv_project_root(r.root_path) else { continue }
+            if !nixgen.model.has_path(projects.view_of(), proj) {
+                projects.push(proj.clone())
+            }
+        }
+    }
+    projects.sort()
+    let gens = Vec.with_capacity<nixgen.model.Generation>(projects.len())
+    let number = 1u64
+    for proj in projects {
+        let devenv_dir = std.path.join(proj, ".devenv")
+        let shell_link = std.path.join(std.path.join(devenv_dir, "gc"), "shell")
+        let profile_link = std.path.join(devenv_dir, "profile")
+        let chosen_link = ""
+        let chosen_target = ""
+        match read_link_opt(shell_link) {
+            .Some(t) => {
+                chosen_link = shell_link
+                chosen_target = t
+            },
+            .None => match read_link_opt(profile_link) {
+                .Some(t) => {
+                    chosen_link = profile_link
+                    chosen_target = t
+                },
+                .None => {
+                    for i in 0..roots.len() {
+                        let r = roots[i].clone()
+                        if r.kind is .Devenv && !r.dangling {
+                            match nixgen.model.devenv_project_root(r.root_path) {
+                                .Some(p) => if p == proj && r.resolved_path.len() > 0 {
+                                    chosen_link = r.root_path.clone()
+                                    chosen_target = r.resolved_path.clone()
+                                    break
+                                },
+                                .None => (),
+                            }
+                        }
+                    }
+                },
+            },
+        }
+        if chosen_link.len() == 0 || chosen_target.len() == 0 { continue }
+        let date = match stat_opt(chosen_link) {
+            .Some(st) => format_modified(st.modified),
+            .None => "",
+        }
+        gens.push(nixgen.model.Generation {
+            kind: .Devenv
+            number
+            link_path: chosen_link
+            store_path: chosen_target
+            date
+            project: proj.clone()
+        })
+        number = number + 1
+    }
+    gens
+}
+
 pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError } {
         let (cfg, cfg_err) = load_config()
@@ -382,6 +450,7 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
                 let current = resolve_current_number(kind, current_link, found_gens)
                 nixgen.model.apply_markers(move found_gens, current, .None)
             },
+            .Devenv => fetch_devenv_generations(),
         }
     }
  

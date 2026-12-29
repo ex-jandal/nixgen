@@ -8,13 +8,18 @@
 and Home Manager generations. It is deliberately read-only: it never deletes generations, runs the
 garbage collector, switches profiles, edits Nix state, or requires root.
 
-It shows the generation list with closure sizes, compares two closures, enumerates GC roots,
-explains dependency chains with =nix why-depends=, and supports fuzzy search over generations.
+It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
+two closures, enumerates GC roots, explains dependency chains with =nix why-depends=, and supports
+fuzzy search over generations and Devenv projects.
 
 * Features
 
 - *Generations* — System and Home Manager tabs, newest first, with date, current/booted markers,
   store path, and closure size.
+- *Devenv environments* — a Devenv tab discovered from Devenv GC roots under =.devenv=, one row
+  per project, preferring =.devenv/gc/shell= then =.devenv/profile= (falling back to another
+  rooted path). Shows project path, date, closure size, and target store path; supports search,
+  comparison, and why-depends like other tabs.
 - *Closure sizes* — loaded in the background through =nix path-info --json -r -s -S=; cached once
   per store path and shared across generations, tabs, and reloads.
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
@@ -109,9 +114,9 @@ profile directories.
 | =Ctrl-D= / =Ctrl-U= | Half-page down / up                                      |
 | =g= =g= / =G=   | Jump to top / bottom                                          |
 | =Home= / =End=  | Jump to top / bottom                                          |
-| =h= / =l=       | Switch to System / Home tab                                   |
-| =1= / =2=       | Switch to System / Home tab                                   |
-| =Tab=           | Toggle System/Home tab                                        |
+| =h= / =l=       | Previous / next tab (System → Home → Devenv)                  |
+| =1= / =2= / =3= | Switch to System / Home / Devenv tab                          |
+| =Tab=           | Cycle to the next tab                                         |
 | =/=             | Open fuzzy search prompt                                      |
 | =Enter=         | Keep search filter (in search prompt) or compare              |
 | =Esc=           | Cancel prompt or clear active search filter                   |
@@ -194,7 +199,8 @@ this exact format; see =fixtures/config-hm-example.toml=.
 
 * Error handling and limitations
 
-- Missing Home Manager profile directories produce a clear message; the System tab remains usable.
+- Missing Home Manager profile directories produce a clear message; the System and Devenv tabs
+  remain usable. An empty Devenv tab simply reports that no devenv environments were found.
 - A disabled =nix-command= experimental feature produces the underlying Nix error for closure
   sizes, comparisons, and why-depends. Listing, fuzzy search, and GC roots still work.
 - Unreadable or dangling profile/root paths never panic; they are shown as errors, skipped, or
