@@ -1,0 +1,46 @@
+namespace nixgen.nix
+
+test "path_info argv passes arguments directly" {
+    let argv = path_info_argv("/nix/store/abc-pkg")
+    assert argv.len() == 7
+    assert argv[0] == "nix"
+    assert argv[1] == "path-info"
+    assert argv[2] == "--json"
+    assert argv[3] == "-r"
+    assert argv[4] == "-s"
+    assert argv[5] == "-S"
+    assert argv[6] == "/nix/store/abc-pkg"
+}
+
+test "parses default full-path path-info fixture" {
+    provide { std.sys.Host } {
+        let json = std.sys.Fs.read_text("fixtures/path-info-libunistring.json")?
+        let p = "/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2"
+        assert parse_closure_size(json, p) == .Some(2083096u64)
+        assert parse_closure_size(json, "/nix/store/other-pkg") == .None
+    }
+}
+
+test "parses format 2 info wrapper fixture keyed by basename" {
+    provide { std.sys.Host } {
+        let json = std.sys.Fs.read_text("fixtures/path-info-libunistring-format2.json")?
+        let p = "/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2"
+        assert parse_closure_size(json, p) == .Some(2083096u64)
+        assert parse_closure_size(json, "/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-wrong") == .None
+    }
+}
+
+test "parses real system root closure size fixture" {
+    provide { std.sys.Host } {
+        let json = std.sys.Fs.read_text("fixtures/path-info-system-root.json")?
+        let p = "/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305"
+        assert parse_closure_size(json, p) == .Some(42685096232u64)
+    }
+}
+
+test "malformed or missing path-info JSON yields None" {
+    assert parse_closure_size("", "/nix/store/x") == .None
+    assert parse_closure_size("not json", "/nix/store/x") == .None
+    assert parse_closure_size("{\"other\": {}}", "/nix/store/x") == .None
+    assert parse_closure_size("{\"/nix/store/x\": {}}", "/nix/store/x") == .None
+}

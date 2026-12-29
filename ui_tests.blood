@@ -1,0 +1,63 @@
+test "pending sizes render ellipsis and request each store path once" {
+    let st = sample_state()
+    // Home generation pointing at the same store path as system 603 must dedupe.
+    st.home[0].store_path = "/nix/store/hash603-nixos-system"
+    queue_missing_sizes(mut st)
+    assert st.pending_sizes.len() == 2
+    let reqs = take_requests(mut st)
+    assert reqs.len() == 2
+    assert take_requests(mut st).len() == 0
+    let app = tui.TestApp.new<Msg>(90, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("…")
+    assert app.contains("2 sizes loading")
+}
+
+test "loaded size updates shared generations and draws formatted size" {
+    let st = sample_state()
+    st.home[0].store_path = "/nix/store/hash603-nixos-system"
+    queue_missing_sizes(mut st)
+    let _ = take_requests(mut st)
+    apply_size(mut st, "/nix/store/hash603-nixos-system", 42685096232u64)
+    assert st.system[0].closure_size == .Some(42685096232u64)
+    assert st.home[0].closure_size == .Some(42685096232u64)
+    assert st.pending_sizes.len() == 1
+    let app = tui.TestApp.new<Msg>(90, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("39.7 GiB")
+    assert app.contains("SIZE")
+}
+
+test "cached sizes apply to freshly loaded generations" {
+    let st = sample_state()
+    nixgen.model.SizeCache.insert(mut st.cache, "/nix/store/hash603-nixos-system", 123456u64)
+    apply_cached_sizes(mut st)
+    assert st.system[0].closure_size == .Some(123456u64)
+    assert st.system[1].closure_size == .None
+}
+
+test "size failure clears pending and shows clear error banner" {
+    let st = sample_state()
+    queue_missing_sizes(mut st)
+    let _ = take_requests(mut st)
+    apply_failure(
+        mut st,
+        "/nix/store/hash603-nixos-system",
+        "error: experimental Nix feature 'nix-command' is disabled; add '--extra-experimental-features nix-command' to enable it",
+    )
+    assert st.pending_sizes.len() == 2
+    let app = tui.TestApp.new<Msg>(100, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("nix path-info error:")
+    assert app.contains("experimental Nix feature")
+    assert app.contains("to enable it")
+}
+
+test "update applies size message to state" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let _ = update(mut st, Msg.SizeLoaded { store_path: "/nix/store/hash603-nixos-system", size: 2083096u64 })
+        assert st.system[0].closure_size == .Some(2083096u64)
+        assert nixgen.model.SizeCache.get(st.cache, "/nix/store/hash603-nixos-system") == .Some(2083096u64)
+    }
+}
