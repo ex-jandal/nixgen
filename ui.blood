@@ -1,0 +1,498 @@
+namespace nixgen.ui
+
+@derive(Eq, Show)
+pub enum Msg {
+    Reload
+    SizeLoaded { store_path: str, size: u64 }
+    SizeFailed { store_path: str, message: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Normal
+    Insert
+}
+
+/// Whole-screen state owned by the TUI loop.
+pub struct State {
+    pub system: Vec<nixgen.model.Generation>
+    pub home: Vec<nixgen.model.Generation>
+    pub tab: nixgen.model.Kind
+    pub selected: u64
+    pub scroll_top: u64
+    pub rows: u64
+    pub pending_g: bool
+    pub mode: Mode
+    pub status: str
+    pub system_error: str
+    pub home_error: str
+    pub cache: nixgen.model.SizeCache
+    pub pending_sizes: Vec<str>
+    pub outbox: Vec<str>
+    pub size_error: str
+}
+
+pub fn State.new() -> State {
+    State {
+        system: Vec.new<nixgen.model.Generation>()
+        home: Vec.new<nixgen.model.Generation>()
+        tab: .System
+        selected: 0u64
+        scroll_top: 0u64
+        rows: 24u64
+        pending_g: false
+        mode: .Normal
+        status: ""
+        system_error: ""
+        home_error: ""
+        cache: nixgen.model.SizeCache.new()
+        pending_sizes: Vec.new<str>()
+        outbox: Vec.new<str>()
+        size_error: ""
+    }
+}
+
+priv fn queue_missing_sizes(mut s: State) {
+    for g in s.system {
+        let p = g.store_path
+        if g.closure_size is .None
+            && !nixgen.model.SizeCache.contains(s.cache, p)
+            && !nixgen.model.has_path(s.pending_sizes.view_of(), p)
+            && !nixgen.model.has_path(s.outbox.view_of(), p) {
+            s.pending_sizes.push(p.clone())
+            s.outbox.push(p.clone())
+        }
+    }
+    for g in s.home {
+        let p = g.store_path
+        if g.closure_size is .None
+            && !nixgen.model.SizeCache.contains(s.cache, p)
+            && !nixgen.model.has_path(s.pending_sizes.view_of(), p)
+            && !nixgen.model.has_path(s.outbox.view_of(), p) {
+            s.pending_sizes.push(p.clone())
+            s.outbox.push(p.clone())
+        }
+    }
+}
+
+/// Takes queued store-path requests for the background size worker.
+pub fn take_requests(mut s: State) -> Vec<str> {
+    std.mem.take(mut s.outbox)
+}
+
+priv fn apply_cached_sizes(mut s: State) {
+    for g in mut s.system {
+        match nixgen.model.SizeCache.get(s.cache, g.store_path) {
+            .Some(size) => g.closure_size = .Some(size),
+            .None => (),
+        }
+    }
+    for g in mut s.home {
+        match nixgen.model.SizeCache.get(s.cache, g.store_path) {
+            .Some(size) => g.closure_size = .Some(size),
+            .None => (),
+        }
+    }
+}
+
+priv fn remove_pending(mut s: State, path: str) {
+    let kept = Vec.with_capacity<str>(s.pending_sizes.len())
+    for p in s.pending_sizes {
+        if p != path { kept.push(p.clone()) }
+    }
+    s.pending_sizes = kept
+}
+
+pub fn apply_size(mut s: State, path: str, size: u64) {
+    nixgen.model.SizeCache.insert(mut s.cache, path, size)
+    nixgen.model.apply_closure_size(mut s.system, path, size)
+    nixgen.model.apply_closure_size(mut s.home, path, size)
+    remove_pending(mut s, path)
+}
+
+pub fn apply_failure(mut s: State, path: str, message: str) {
+    remove_pending(mut s, path)
+    s.size_error = message.clone()
+}
+
+/// Melange Dark palette (savq/melange-nvim) mapped onto tui semantic tokens.
+pub fn melange_theme(depth: std.sys.ColorDepth) -> tui.Theme {
+    let bg = ui.tokens.PackedColor.hex(0x292522)
+    let float = ui.tokens.PackedColor.hex(0x34302C)
+    let sel = ui.tokens.PackedColor.hex(0x403A36)
+    let fg = ui.tokens.PackedColor.hex(0xECE1D7)
+    let com = ui.tokens.PackedColor.hex(0xC1A78E)
+    let dimc = ui.tokens.PackedColor.hex(0x867462)
+    let amber = ui.tokens.PackedColor.hex(0xE49B5D)
+    let yellow = ui.tokens.PackedColor.hex(0xEBC06D)
+    let green = ui.tokens.PackedColor.hex(0x85B695)
+    let red = ui.tokens.PackedColor.hex(0xD47766)
+    let blue = ui.tokens.PackedColor.hex(0xA3A9CE)
+    tui.Theme {
+        sunken: bg
+        base: bg
+        raised: float
+        overlay: float
+        selected: sel
+        text: tui.InkPen { foreground: fg }
+        title: tui.InkPen { foreground: amber, attributes: ui.tokens.ATTR_BOLD }
+        quiet: tui.InkPen { foreground: com }
+        faint: tui.InkPen { foreground: dimc }
+        accent: tui.InkPen { foreground: amber, attributes: ui.tokens.ATTR_BOLD }
+        link: tui.InkPen { foreground: blue }
+        ok: tui.InkPen { foreground: green }
+        warn: tui.InkPen { foreground: yellow }
+        danger: tui.InkPen { foreground: red }
+        border: dimc
+        border_focus: amber
+        depth
+        mode: .Dark
+    }
+}
+
+priv fn active_len(s: State) -> u64 {
+    if s.tab is .System { s.system.len() } else { s.home.len() }
+}
+
+priv fn clamp_selection(mut s: State) {
+    let n = active_len(s)
+    if n == 0 {
+        s.selected = 0
+        s.scroll_top = 0
+        return
+    }
+    if s.selected >= n { s.selected = n - 1 }
+    if s.selected < s.scroll_top {
+        s.scroll_top = s.selected
+    }
+}
+
+priv fn switch_tab(mut s: State, kind: nixgen.model.Kind) {
+    if s.tab == kind { return }
+    s.tab = kind
+    s.selected = 0
+    s.scroll_top = 0
+    s.pending_g = false
+}
+
+priv fn move_down(mut s: State, amount: u64) {
+    let n = active_len(s)
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.selected + amount }
+    if next > max { s.selected = max } else { s.selected = next }
+}
+
+priv fn move_up(mut s: State, amount: u64) {
+    if s.selected <= amount { s.selected = 0 } else { s.selected = s.selected - amount }
+}
+
+priv fn half_page(s: State) -> u64 {
+    let half = s.rows / 2
+    if half < 1 { 1 } else { half }
+}
+
+priv fn load_kind(kind: nixgen.model.Kind) -> (Vec<nixgen.model.Generation>, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let gens = nixgen.nix.NixBackend.generations(kind)?
+        (gens, "")
+    } catch {
+        nixgen.nix.NixError { message } => (Vec.new<nixgen.model.Generation>(), message),
+    }
+}
+
+pub fn initial_state() -> State needs { nixgen.nix.NixBackend } {
+    let s = State.new()
+    let (sys, serr) = load_kind(.System)
+    let (home, herr) = load_kind(.Home)
+    s.system = sys
+    s.home = home
+    s.system_error = serr
+    s.home_error = herr
+    queue_missing_sizes(mut s)
+    s
+}
+
+priv fn reload(mut s: State) needs { nixgen.nix.NixBackend } {
+    let (sys, serr) = load_kind(.System)
+    let (home, herr) = load_kind(.Home)
+    s.system = sys
+    s.home = home
+    s.system_error = serr
+    s.home_error = herr
+    s.size_error = ""
+    apply_cached_sizes(mut s)
+    queue_missing_sizes(mut s)
+    clamp_selection(mut s)
+    s.status = "Reloaded"
+}
+
+const K_J: u32 = 'j'
+const K_K: u32 = 'k'
+const K_H: u32 = 'h'
+const K_L: u32 = 'l'
+const K_G: u32 = 'g'
+const K_SHIFT_G: u32 = 'G'
+const K_Q: u32 = 'q'
+const K_R: u32 = 'r'
+const K_D: u32 = 'd'
+const K_U: u32 = 'u'
+const K_CTRL_D: u32 = 4
+const K_CTRL_U: u32 = 21
+const K_ONE: u32 = '1'
+const K_TWO: u32 = '2'
+
+pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixgen.nix.NixBackend } {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if code == K_CTRL_D || (ctrl && code == K_D) {
+        s.pending_g = false
+        move_down(mut s, half_page(s))
+        return .Redraw
+    }
+    if code == K_CTRL_U || (ctrl && code == K_U) {
+        s.pending_g = false
+        move_up(mut s, half_page(s))
+        return .Redraw
+    }
+    if ctrl {
+        return .None
+    }
+    if s.pending_g && code != K_G {
+        s.pending_g = false
+    }
+    if code == K_Q { return .Quit }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_H || code == terminal.KEY_LEFT {
+        switch_tab(mut s, .System)
+        return .Redraw
+    }
+    if code == K_L || code == terminal.KEY_RIGHT {
+        switch_tab(mut s, .Home)
+        return .Redraw
+    }
+    if code == K_ONE {
+        switch_tab(mut s, .System)
+        return .Redraw
+    }
+    if code == K_TWO {
+        switch_tab(mut s, .Home)
+        return .Redraw
+    }
+    if code == terminal.KEY_TAB {
+        let next: nixgen.model.Kind = if s.tab is .System { .Home } else { .System }
+        switch_tab(mut s, next)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.selected = 0
+            s.scroll_top = 0
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = active_len(s)
+        if n > 0 { s.selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.selected = 0
+        s.scroll_top = 0
+        return .Redraw
+    }
+    if code == K_R {
+        reload(mut s)
+        return .Redraw
+    }
+    .None
+}
+
+pub fn on_event(mut s: State, ev: terminal.Event) -> tui.Action needs { nixgen.nix.NixBackend } {
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .None }
+            handle_key(mut s, code, mods)
+        },
+        _ => .None,
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg) -> tui.Action needs { nixgen.nix.NixBackend } {
+    match move msg {
+        .Reload => {
+            reload(mut s)
+            .Redraw
+        },
+        .SizeLoaded { store_path, size } => {
+            apply_size(mut s, store_path, size)
+            .Redraw
+        },
+        .SizeFailed { store_path, message } => {
+            apply_failure(mut s, store_path, message)
+            .Redraw
+        },
+    }
+}
+
+priv fn send_msg(out: std.sync.Sink<Msg>, waker: terminal.Waker, move msg: Msg) -> bool needs { terminal.TermWakeSys } {
+    match out.send(move msg) {
+        .Ok(()) => {
+            let _ = waker.wake()
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Background worker: runs Nix closure-size queries off the UI thread and wakes the UI.
+pub fn size_worker(
+    req_ch: std.sync.Channel<str>,
+    out: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+) needs { std.sys.Process, terminal.TermWakeSys } {
+    let cache = nixgen.model.SizeCache.new()
+    loop {
+        let path = try { std.sync.Channel.recv(req_ch)? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        match nixgen.model.SizeCache.get(cache, path) {
+            .Some(size) => {
+                let msg = Msg.SizeLoaded { store_path: path.clone(), size }
+                if !send_msg(out, waker, move msg) { break }
+            },
+            .None => {
+                let store_path = path.clone()
+                let msg: Msg = try {
+                    let size = nixgen.nix.fetch_closure_size(store_path)?
+                    nixgen.model.SizeCache.insert(mut cache, store_path, size)
+                    Msg.SizeLoaded { store_path: store_path.clone(), size }
+                } catch {
+                    nixgen.nix.NixError { message } => Msg.SizeFailed { store_path: store_path.clone(), message },
+                }
+                if !send_msg(out, waker, move msg) { break }
+            },
+        }
+    }
+}
+
+pub fn draw(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let total_rows = v.height().to_u64()
+    s.rows = if total_rows < 8 { 8 } else { total_rows }
+    let count = active_len(s)
+    let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
+    if count == 0 {
+        s.selected = 0
+        s.scroll_top = 0
+    } else {
+        if s.selected >= count { s.selected = count - 1 }
+        let used = 9 + banner_h
+        let list_h = if total_rows > used { total_rows - used } else { 1 }
+        if s.selected < s.scroll_top { s.scroll_top = s.selected }
+        if s.selected >= s.scroll_top + list_h { s.scroll_top = s.selected - list_h + 1 }
+    }
+
+    let active: nixgen.model.Kind = s.tab
+    let active_ix: u64 = if s.tab is .System { 0 } else { 1 }
+    let err: str = if s.tab is .System { s.system_error.clone() } else { s.home_error.clone() }
+    let empty_msg = if s.tab is .System { "No system generations found." } else { "No Home Manager generations found." }
+
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        // Top title bar
+        v.row_keyed("titlebar", width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1)) { v =>
+            v.text(" nixgen ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+            v.text("Nix generation explorer", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+            v.spacer(.Fill, .fixed(1))
+            v.text("read-only", foreground: th.faint.foreground, dim: true)
+        }
+
+        // System / Home tab strip
+        let tabs = Vec.with_capacity<tui.kit.TabItem>(2)
+        tabs.push(tui.kit.TabItem { label: "System (${s.system.len()})" })
+        tabs.push(tui.kit.TabItem { label: "Home (${s.home.len()})" })
+        tui.kit.tabs(mut v, "tabs", tabs, active_ix)
+
+        if s.size_error.len() > 0 {
+            v.row_keyed("size-error", width: .Fill, height: .fixed(2), background: th.raised, padding: .x(1)) { v =>
+                v.text(" nix path-info error: ${s.size_error}", foreground: th.danger.foreground, width: .Fill, wrap: true)
+            }
+        }
+
+        // Bordered list panel (square corners)
+        v.col_keyed("body", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("columns", width: .Fill, height: .fixed(1), gap: 1, background: th.sunken) { v =>
+                v.text("", width: .fixed(1))
+                v.text("#", width: .fixed(5), foreground: th.title.foreground, bold: true)
+                v.text("DATE", width: .fixed(16), foreground: th.title.foreground, bold: true)
+                v.text("SIZE", width: .fixed(10), foreground: th.title.foreground, bold: true)
+                v.text("FLAGS", width: .fixed(16), foreground: th.title.foreground, bold: true)
+                v.text("STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
+            }
+            v.divider(foreground: th.border, border: .Single)
+            if err.len() > 0 {
+                v.text(" ${err}", foreground: th.danger.foreground, wrap: true)
+                v.text(" Press h/l or 1/2 to switch tabs, r to reload, q to quit.", foreground: th.quiet.foreground, dim: true)
+            } else if count == 0 {
+                v.text(" ${empty_msg}", foreground: th.quiet.foreground)
+                v.text(" Press h/l or 1/2 to switch tabs, r to reload, q to quit.", foreground: th.faint.foreground, dim: true)
+            } else {
+                v.scroll("gen-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.scroll_top.to_u32(), scrollbar: true }) { v =>
+                    let list: [nixgen.model.Generation] = if active is .System { s.system.view_of() } else { s.home.view_of() }
+                    for i in 0..count {
+                        let g = list[i]
+                        let is_sel = i == s.selected
+                        let row_bg = if is_sel { th.selected } else { th.base }
+                        let number_fg = if is_sel { th.accent.foreground } else { th.text.foreground }
+                        let date_fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
+                        let flags_fg = if g.current { th.ok.foreground } else if g.booted { th.warn.foreground } else { th.faint.foreground }
+                        let cursor = if is_sel { ">" } else { " " }
+                        let flags = nixgen.model.markers(g)
+                        let size_text = match g.closure_size {
+                            .Some(bytes) => nixgen.model.format_size(bytes),
+                            .None => if nixgen.model.has_path(s.pending_sizes.view_of(), g.store_path) { "…" } else { "--" },
+                        }
+                        v.row_keyed("row-${g.number}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text("${g.number}", width: .fixed(5), foreground: number_fg, bold: is_sel)
+                            v.text(g.date, width: .fixed(16), foreground: date_fg)
+                            v.text(size_text, width: .fixed(10), foreground: date_fg)
+                            v.text(flags, width: .fixed(16), foreground: flags_fg)
+                            v.text(g.store_path, width: .Fill, foreground: if is_sel { th.text.foreground } else { th.faint.foreground })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Doom Emacs-like modeline
+        let mode_label = match s.mode {
+            .Normal => " NORMAL ",
+            .Insert => " INSERT ",
+        }
+        let pos = if count == 0 { "0/0" } else { "${s.selected + 1}/${count}" }
+        let loading = if s.pending_sizes.len() > 0 { "  ${s.pending_sizes.len()} sizes loading" } else { "" }
+        let right = " ${active.label()}  ${pos}  ${count} gens${loading} "
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(mode_label, tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${active.label()} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground, width: .Fill)
+            } else {
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.text(right, foreground: th.quiet.foreground)
+        }
+    }
+}

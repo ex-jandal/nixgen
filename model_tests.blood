@@ -1,0 +1,97 @@
+namespace nixgen.model
+
+test "parses generation names" {
+    assert parse_generation_name(.System, "system-592-link") == .Some(592u64)
+    assert parse_generation_name(.System, "system-0-link") == .Some(0u64)
+    assert parse_generation_name(.System, "system--link") == .None
+    assert parse_generation_name(.System, "system-12-link") == .Some(12u64)
+    assert parse_generation_name(.System, "home-manager-5-link") == .None
+    assert parse_generation_name(.Home, "home-manager-5-link") == .Some(5u64)
+    assert parse_generation_name(.Home, "home-manager-x-link") == .None
+    assert parse_generation_name(.Home, "home-manager-5-link.bak") == .None
+    assert parse_generation_name(.System, "system-999999999999999999999-link") == .None
+}
+
+test "parses real system profile fixture and sorts newest first" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/system-profiles.tsv")?
+        let gens = parse_profile_tsv(.System, "/nix/var/nix/profiles", text)
+        assert gens.len() == 12
+        assert gens[0].number == 603
+        assert gens[0].link_path == "/nix/var/nix/profiles/system-603-link"
+        assert gens[0].store_path == "/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305"
+        assert gens[0].date == "2026-12-29T09:10:22Z"
+        assert gens[11].number == 592
+    }
+}
+
+test "applies current and booted markers" {
+    let gens: Vec<Generation> = [
+        Generation { kind: .System, number: 602, link_path: "a", store_path: "/store/a", date: "d1" },
+        Generation { kind: .System, number: 603, link_path: "b", store_path: "/store/b", date: "d2" },
+        Generation { kind: .System, number: 601, link_path: "c", store_path: "/store/b", date: "d0" },
+    ]
+    let marked = apply_markers(move gens, .Some(602), .Some("/store/b"))
+    let g602 = marked[0]
+    let g603 = marked[1]
+    let g601 = marked[2]
+    assert g602.current && !g602.booted
+    assert g603.booted && !g603.current
+    assert !g601.booted
+}
+
+test "reads current generation number from link target" {
+    assert link_target_number(.System, "system-603-link") == .Some(603u64)
+    assert link_target_number(.System, "/nix/var/nix/profiles/system-602-link") == .Some(602u64)
+    assert link_target_number(.Home, "home-manager-5-link") == .Some(5u64)
+    assert link_target_number(.Home, "profile-5-link") == .None
+}
+
+test "formats human sizes" {
+    assert format_size(0) == "0 B"
+    assert format_size(1023) == "1023 B"
+    assert format_size(1024) == "1.0 KiB"
+    assert format_size(1536) == "1.5 KiB"
+    assert format_size(1024 * 1024) == "1.0 MiB"
+    assert format_size(3u64 * 1024 * 1024 * 1024) == "3.0 GiB"
+}
+
+test "marker text" {
+    let g = Generation { kind: .System, number: 1, link_path: "l", store_path: "s", date: "d" }
+    assert markers(g) == ""
+    let c = Generation { kind: .System, number: 1, link_path: "l", store_path: "s", date: "d", current: true }
+    assert markers(c) == "current"
+    let b = Generation { kind: .System, number: 1, link_path: "l", store_path: "s", date: "d", current: true, booted: true }
+    assert markers(b) == "current booted"
+}
+
+test "closure size cache is per store path and dedupes" {
+    let cache = nixgen.model.SizeCache.new()
+    assert !nixgen.model.SizeCache.contains(cache, "/nix/store/a")
+    nixgen.model.SizeCache.insert(mut cache, "/nix/store/a", 100u64)
+    nixgen.model.SizeCache.insert(mut cache, "/nix/store/b", 200u64)
+    assert nixgen.model.SizeCache.get(cache, "/nix/store/a") == .Some(100u64)
+    assert nixgen.model.SizeCache.get(cache, "/nix/store/b") == .Some(200u64)
+    nixgen.model.SizeCache.insert(mut cache, "/nix/store/a", 150u64)
+    assert nixgen.model.SizeCache.get(cache, "/nix/store/a") == .Some(150u64)
+    assert cache.entries.len() == 2
+}
+
+test "closure size applies to all generations sharing a store path" {
+    let gens: Vec<Generation> = [
+        Generation { kind: .System, number: 1, link_path: "l1", store_path: "/store/a", date: "d" },
+        Generation { kind: .System, number: 2, link_path: "l2", store_path: "/store/b", date: "d" },
+        Generation { kind: .Home, number: 3, link_path: "l3", store_path: "/store/a", date: "d" },
+    ]
+    apply_closure_size(mut gens, "/store/a", 4096u64)
+    assert gens[0].closure_size == .Some(4096u64)
+    assert gens[1].closure_size == .None
+    assert gens[2].closure_size == .Some(4096u64)
+}
+
+test "has_path checks string slices" {
+    let paths: Vec<str> = ["/a", "/b"]
+    assert has_path(paths.view_of(), "/b")
+    assert !has_path(paths.view_of(), "/c")
+    assert !has_path([], "/c")
+}

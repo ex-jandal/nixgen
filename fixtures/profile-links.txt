@@ -1,0 +1,6 @@
+system_link=system-603-link
+system_target=/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305
+booted_target=/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305
+home_manager_link=home-manager-5-link
+home_manager_generations=0
+per_user_dir_exists=no

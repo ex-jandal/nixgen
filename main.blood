@@ -1,0 +1,67 @@
+namespace nixgen
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host
+        std.os.Libc
+        std.os.ExitCleanup
+        terminal.HostSys
+        terminal.TermWakeCtlSys
+        terminal.TermWakeSys
+        std.tasks.PoolTasks
+        nixgen.nix.NixBackend.Live
+    } {
+        let state = nixgen.ui.initial_state()
+        let config = tui.RunConfig { title: "nixgen" }
+        let caps = terminal.caps_from_env()
+        let depth = caps.color
+        let rt = tui.Runtime.new<nixgen.ui.Msg>(80, 24, ui.tokens.Theme.Dark, caps, config)
+        tui.Runtime.set_theme(mut rt, nixgen.ui.melange_theme(depth))
+
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let waker = wake.waker()
+
+        let inbox = std.sync.Channel.new<nixgen.ui.Msg>(64u64)
+        let inbox_sink = inbox.sink()
+        let req_ch = std.sync.Channel.unbounded<str>()
+        let req_sink = req_ch.sink()
+
+        let initial = nixgen.ui.take_requests(mut state)
+        for p in initial {
+            let _ = req_sink.send(p.clone())
+        }
+
+        let status = 0i32
+        scope {
+            let worker = fork {
+                nixgen.ui.size_worker(req_ch, inbox_sink, waker)
+            }
+            status = tui.run(
+                mut rt,
+                mut state,
+                config,
+                wake,
+                inbox,
+                { mut s, mut v => nixgen.ui.draw(mut s, mut v) },
+                { mut s, move msg => nixgen.ui.update(mut s, move msg) },
+                { mut s, ev, _ => {
+                    let act = nixgen.ui.on_event(mut s, ev)
+                    let reqs = nixgen.ui.take_requests(mut s)
+                    for p in reqs {
+                        let _ = req_sink.send(p.clone())
+                    }
+                    act
+                }},
+            )
+            inbox.close()
+            req_ch.close()
+            let _ = std.tasks.Task.join(move worker)
+        }
+        std.sync.Sink.release(move inbox_sink)
+        std.sync.Sink.release(move req_sink)
+        let _ = std.sync.Channel.into_vec(move inbox)
+        let _ = std.sync.Channel.into_vec(move req_ch)
+        if status == 0 { 0 } else { 1 }
+    }
+}

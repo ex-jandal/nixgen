@@ -1,0 +1,13 @@
+Package {
+    name: "nix_generation_explorer"
+    version: "0.1.0"
+    entry: "nixgen.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

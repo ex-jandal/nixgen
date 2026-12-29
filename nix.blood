@@ -1,0 +1,272 @@
+namespace nixgen.nix
+
+/// Error reported to the UI when a Nix query or profile read cannot complete.
+pub struct NixError {
+    pub message: str
+}
+
+pub fn NixError.text(e: NixError) -> str {
+    e.message.clone()
+}
+
+/// Capability-bearing backend for profile discovery and Nix commands. Blood traits are
+/// strictly pure, so the backend interface is a service with swappable layers.
+pub service NixBackend default NixBackend.Live {
+    fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError };
+    fn closure_size(store_path: str) -> u64 fails { NixError };
+}
+
+/// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
+pub fn path_info_argv(store_path: str) -> Vec<str> {
+    let argv = Vec.with_capacity<str>(7)
+    argv.push("nix")
+    argv.push("path-info")
+    argv.push("--json")
+    argv.push("-r")
+    argv.push("-s")
+    argv.push("-S")
+    argv.push(store_path.clone())
+    argv
+}
+
+/// Extracts `closureSize` for `store_path` from `nix path-info --json -r -s -S` output.
+/// Handles both the default full-path object map (JSON format 1) and the format 2
+/// `{ "info": { "<store-basename>": { "closureSize": ... } } }` wrapper.
+pub fn parse_closure_size(json: str, store_path: str) -> Option<u64> {
+    let base = nixgen.model.basename(store_path)
+    let cursor = std.json.Cursor.new(json)
+    try {
+        match cursor.kind()? {
+            .Object => find_in_object(mut cursor, store_path, base, false)?,
+            .Array => find_in_array(mut cursor, store_path)?,
+            _ => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn find_in_object(
+    mut c: std.json.Cursor,
+    full: str,
+    base: str,
+    nested: bool,
+) -> Option<u64> fails { std.json.Bad } {
+    loop {
+        match c.next_field()? {
+            .None => return .None,
+            .Some(f) => {
+                if f.key_eq(full) || f.key_eq(base) {
+                    match f.value.opt_u64("closureSize")? {
+                        .Some(size) => return .Some(size),
+                        .None => (),
+                    }
+                }
+                if !nested && f.key_eq("info") {
+                    match f.value.kind()? {
+                        .Object => {
+                            let inner = f.value
+                            match find_in_object(mut inner, full, base, true)? {
+                                .Some(size) => return .Some(size),
+                                .None => (),
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+            },
+        }
+    }
+}
+
+priv fn find_in_array(mut c: std.json.Cursor, full: str) -> Option<u64> fails { std.json.Bad } {
+    loop {
+        match c.next_elem()? {
+            .None => return .None,
+            .Some(e) => {
+                match e.opt_str("path")? {
+                    .Some(path) => {
+                        if path == full {
+                            match e.opt_u64("closureSize")? {
+                                .Some(size) => return .Some(size),
+                                .None => return .None,
+                            }
+                        }
+                    },
+                    .None => (),
+                }
+            },
+        }
+    }
+}
+
+priv fn read_link_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { let v = std.sys.Fs.read_link(path)?; .Some(v) } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn resolve_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { let v = std.sys.Fs.resolve(path)?; .Some(v) } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn list_opt(dir: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs } {
+    try { let v = std.sys.Fs.list(dir)?; .Some(v) } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { let v = std.sys.Fs.lstat(path)?; .Some(v) } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn format_modified(ts: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let dt = try { std.time.local(ts)? } catch {
+        std.sys.IoError { .. } => std.time.utc(ts),
+    }
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+}
+
+/// Candidate Home Manager profile directories, primary first.
+pub fn home_profile_dirs() -> Vec<str> needs { std.sys.Env } {
+    let dirs = Vec.new<str>()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() > 0 {
+        dirs.push(std.path.join(std.path.join(std.path.join(home, ".local"), "state"), "nix/profiles"))
+    }
+    let user = std.sys.Env.var("USER") ?? ""
+    if user.len() > 0 {
+        dirs.push(std.path.join("/nix/var/nix/profiles/per-user", user))
+    } else if home.len() > 0 {
+        let u = nixgen.model.basename(home)
+        if u.len() > 0 {
+            dirs.push(std.path.join("/nix/var/nix/profiles/per-user", u))
+        }
+    }
+    dirs
+}
+
+/// Loads generation symlinks from `dir`, parsing names with the pure model parser.
+priv fn load_from_dir(kind: nixgen.model.Kind, dir: str) -> Vec<nixgen.model.Generation> needs { std.sys.Fs, std.sys.Clock } {
+    let gens = Vec.new<nixgen.model.Generation>()
+    let .Some(entries) = list_opt(dir) else { return gens }
+    for entry in entries {
+        let .Some(number) = nixgen.model.parse_generation_name(kind, entry.name) else { continue }
+        let link_path = std.path.join(dir, entry.name)
+        let .Some(target) = read_link_opt(link_path) else { continue }
+        let date = match stat_opt(link_path) {
+            .Some(st) => format_modified(st.modified),
+            .None => "",
+        }
+        gens.push(nixgen.model.Generation {
+            kind
+            number
+            link_path
+            store_path: target
+            date
+        })
+    }
+    nixgen.model.sort_generations(mut gens)
+    gens
+}
+
+priv fn resolve_current_number(
+    kind: nixgen.model.Kind,
+    profile_link: str,
+    gens: Vec<nixgen.model.Generation>,
+) -> Option<u64> needs { std.sys.Fs } {
+    match read_link_opt(profile_link) {
+        .Some(target) => match nixgen.model.link_target_number(kind, target) {
+            .Some(n) => .Some(n),
+            .None => serve_number_for_target(gens, profile_link),
+        },
+        .None => serve_number_for_target(gens, profile_link),
+    }
+}
+
+priv fn serve_number_for_target(
+    gens: Vec<nixgen.model.Generation>,
+    profile_link: str,
+) -> Option<u64> needs { std.sys.Fs } {
+    let .Some(resolved) = resolve_opt(profile_link) else { return .None }
+    nixgen.model.latest_number_for_store_path(gens, resolved)
+}
+
+/// Runs the closure-size query through `std.sys.Process` with direct argv (no shell).
+pub fn fetch_closure_size(store_path: str) -> u64 needs { std.sys.Process } fails { NixError } {
+    let argv = path_info_argv(store_path)
+    let cmd = std.sys.command("nix")
+    let n = argv.len()
+    for i in 1..n {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { output } => {
+            let msg = output.stderr.trim()
+            if msg.len() > 0 {
+                fail NixError { message: msg.clone() }
+            } else {
+                fail NixError { message: "nix path-info failed for $store_path" }
+            }
+        },
+        std.sys.IoError { .. } => {
+            fail NixError { message: "Cannot run `nix` (is Nix installed and on PATH?)" }
+        },
+    }
+    match parse_closure_size(out.stdout, store_path) {
+        .Some(size) => size,
+        .None => fail NixError { message: "No closureSize in nix path-info output for $store_path" },
+    }
+}
+
+pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError } {
+        match kind {
+            .System => {
+                let dir = "/nix/var/nix/profiles"
+                let .Some(_entries) = list_opt(dir) else {
+                    fail NixError { message: "Cannot read system generations at $dir" }
+                }
+                let raw = load_from_dir(kind, dir)
+                let current_link = std.path.join(dir, "system")
+                let current = resolve_current_number(kind, current_link, raw)
+                let booted = match read_link_opt("/run/current-system") {
+                    .Some(t) => Option.Some(t),
+                    .None => resolve_opt("/run/current-system"),
+                }
+                nixgen.model.apply_markers(move raw, current, booted)
+            },
+            .Home => {
+                let dirs = home_profile_dirs()
+                let found_dir = ""
+                let found_gens = Vec.new<nixgen.model.Generation>()
+                for d in dirs {
+                    match list_opt(d) {
+                        .Some(_entries) => {
+                            let gens = load_from_dir(kind, d)
+                            found_dir = d
+                            found_gens = gens
+                            break
+                        },
+                        .None => (),
+                    }
+                }
+                if found_dir.len() == 0 {
+                    let checked = std.text.join(dirs, " or ")
+                    fail NixError { message: "Home Manager profiles not found (checked $checked)" }
+                }
+                let current_link = std.path.join(found_dir, "home-manager")
+                let current = resolve_current_number(kind, current_link, found_gens)
+                nixgen.model.apply_markers(move found_gens, current, .None)
+            },
+        }
+    }
+ 
+    fn closure_size(store_path: str) -> u64 fails { NixError } {
+        fetch_closure_size(store_path)?
+    }
+}

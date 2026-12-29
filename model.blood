@@ -1,0 +1,229 @@
+namespace nixgen.model
+
+/// Which family of Nix profiles a generation belongs to.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    System
+    Home
+}
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .System => "System"
+        .Home => "Home"
+    }
+}
+
+pub fn Kind.prefix(k: Kind) -> str {
+    match k {
+        .System => "system-"
+        .Home => "home-manager-"
+    }
+}
+
+/// One Nix generation, ready for display and later comparison.
+@derive(Eq, Show)
+pub struct Generation {
+    pub kind: Kind
+    pub number: u64
+    pub link_path: str
+    pub store_path: str
+    pub date: str
+    pub current: bool = false
+    pub booted: bool = false
+    pub closure_size: Option<u64> = .None
+    pub unique_size: Option<u64> = .None
+}
+
+/// Parses `system-12-link` / `home-manager-5-link` for the matching kind.
+pub fn parse_generation_name(kind: Kind, name: str) -> Option<u64> {
+    let prefix = kind.prefix()
+    let suffix = "-link"
+    if !name.starts_with(prefix) || !name.ends_with(suffix) { return .None }
+    let end = name.len() - suffix.len()
+    if end <= prefix.len() { return .None }
+    let digits: view str = name[prefix.len()..end]
+    let zero: u32 = '0'
+    let nine: u32 = '9'
+    for c in digits.chars() {
+        if c < zero || c > nine { return .None }
+    }
+    try { let n = std.text.parse_u64(digits)?; .Some(n) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None,
+    }
+}
+
+/// Sorts generations newest (highest number) first.
+pub fn sort_generations(mut gens: Vec<Generation>) {
+    gens.sort_by { a, b => b.number.cmp(a.number) }
+}
+
+/// The last path component of `p`.
+pub fn basename(p: str) -> str {
+    let n = p.len()
+    loop (i: u64 = n) {
+        if i == 0 { break p.clone() }
+        if p.byte(i - 1) == '/' { break p[i..].clone() }
+        continue(i - 1)
+    }
+}
+
+/// The generation number named by a current-profile symlink target, if any.
+pub fn link_target_number(kind: Kind, target: str) -> Option<u64> {
+    parse_generation_name(kind, basename(target))
+}
+
+/// Marks the current generation (by profile link target number) and, for System,
+/// the booted generation (latest generation whose store path equals `booted_target`).
+pub fn apply_markers(
+    move gens: Vec<Generation>,
+    current_number: Option<u64>,
+    booted_target: Option<str>,
+) -> Vec<Generation> {
+    if current_number is .Some(n) {
+        for g in mut gens {
+            if g.number == n { g.current = true }
+        }
+    }
+    if booted_target is .Some(target) {
+        let best: Option<u64> = .None
+        for g in gens {
+            if g.kind is .System && g.store_path == target {
+                match best {
+                    .None => best = .Some(g.number),
+                    .Some(prev) => if g.number > prev { best = .Some(g.number) },
+                }
+            }
+        }
+        if best is .Some(n) {
+            for g in mut gens {
+                if g.number == n { g.booted = true }
+            }
+        }
+    }
+    gens
+}
+
+/// Highest generation number whose store path equals `target`.
+pub fn latest_number_for_store_path(gens: Vec<Generation>, target: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for g in gens {
+        if g.store_path == target {
+            match best {
+                .None => best = .Some(g.number),
+                .Some(prev) => if g.number > prev { best = .Some(g.number) },
+            }
+        }
+    }
+    best
+}
+
+/// Builds generations from a tab-separated snapshot:
+/// `name<TAB>store-target<TAB>iso-date` per line. Pure so tests need no filesystem.
+priv fn parse_profile_tsv(kind: Kind, dir: str, text: str) -> Vec<Generation> {
+    let gens = Vec.new<Generation>()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let fields = line.split("\t")
+        if fields.len() < 3 { continue }
+        let name = fields[0]
+        let .Some(number) = parse_generation_name(kind, name) else { continue }
+        gens.push(Generation {
+            kind
+            number
+            link_path: std.path.join(dir, name)
+            store_path: fields[1].clone()
+            date: fields[2].clone()
+        })
+    }
+    sort_generations(mut gens)
+    gens
+}
+
+/// Human-readable binary size with one decimal place for KiB and above.
+pub fn format_size(bytes: u64) -> str {
+    if bytes < 1024 { return "${bytes} B" }
+    let units = ["KiB", "MiB", "GiB", "TiB", "PiB"]
+    let steps = loop (i: u64 = 0, u: u64 = 1024) {
+        if i + 1 >= units.len() || bytes / u < 1024 { break i }
+        continue(i + 1, u * 1024)
+    }
+    let u = unit_for_step(steps)
+    let whole = bytes / u
+    let frac = (bytes % u) * 10 / u
+    "${whole}.${frac} ${units[steps]}"
+}
+
+priv fn unit_for_step(step: u64) -> u64 {
+    loop (i: u64 = 0, u: u64 = 1024) {
+        if i == step { break u }
+        continue(i + 1, u * 1024)
+    }
+}
+
+/// Marker text for the list row: `current` and `booted` flags.
+pub fn markers(g: Generation) -> str {
+    let out = ""
+    if g.current { out.push("current") }
+    if g.booted {
+        if out.len() > 0 { out.push(" ") }
+        out.push("booted")
+    }
+    out
+}
+
+
+/// One cached closure-size result keyed by store path.
+@derive(Eq, Show)
+pub struct SizeEntry {
+    pub path: str
+    pub size: u64
+}
+
+/// Per-store-path closure-size cache shared by generations that point at the same path.
+pub struct SizeCache {
+    pub entries: Vec<SizeEntry>
+}
+
+pub fn SizeCache.new() -> SizeCache {
+    SizeCache { entries: Vec.new<SizeEntry>() }
+}
+
+pub fn SizeCache.get(c: SizeCache, path: str) -> Option<u64> {
+    for e in c.entries {
+        if e.path == path { return .Some(e.size) }
+    }
+    .None
+}
+
+pub fn SizeCache.contains(c: SizeCache, path: str) -> bool {
+    SizeCache.get(c, path) is .Some(_)
+}
+
+pub fn SizeCache.insert(mut c: SizeCache, path: str, size: u64) {
+    let n = c.entries.len()
+    for i in 0..n {
+        if c.entries[i].path == path {
+            c.entries[i].size = size
+            return
+        }
+    }
+    c.entries.push(SizeEntry { path: path.clone(), size })
+}
+
+/// Sets closure size on every generation whose store path matches `path`.
+pub fn apply_closure_size(mut gens: Vec<Generation>, path: str, size: u64) {
+    for g in mut gens {
+        if g.store_path == path { g.closure_size = .Some(size) }
+    }
+}
+
+/// Whether a string view slice contains `path`.
+pub fn has_path(paths: [str], path: str) -> bool {
+    for p in paths {
+        if p == path { return true }
+    }
+    false
+}

@@ -1,3 +1,120 @@
+namespace nixgen.ui
+
+priv fn sample_generation(kind: nixgen.model.Kind, number: u64, current: bool, booted: bool) -> nixgen.model.Generation {
+    nixgen.model.Generation {
+        kind
+        number
+        link_path: "/nix/var/nix/profiles/system-${number}-link"
+        store_path: "/nix/store/hash${number}-nixos-system"
+        date: "2026-12-29 12:10"
+        current
+        booted
+    }
+}
+
+priv fn sample_state() -> State {
+    let s = State.new()
+    s.system.push(sample_generation(.System, 603, true, true))
+    s.system.push(sample_generation(.System, 602, false, false))
+    s.home.push(sample_generation(.Home, 5, true, false))
+    s
+}
+
+test "renders generation list, tabs and modeline" {
+    let st = sample_state()
+    let app = tui.TestApp.new<Msg>(90, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("System (2)")
+    assert app.contains("Home (1)")
+    assert app.contains("603")
+    assert app.contains("602")
+    assert app.contains("current booted")
+    assert app.contains("NORMAL")
+    assert app.contains("Nix generation explorer")
+}
+
+test "switches tabs and draws empty home message" {
+    let st = State.new()
+    st.tab = .Home
+    let app = tui.TestApp.new<Msg>(90, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("No Home Manager generations found.")
+    assert app.contains("Home (0)")
+}
+
+test "draws clear backend error instead of panicking" {
+    let st = State.new()
+    st.system_error = "Cannot read system generations at /nix/var/nix/profiles"
+    let app = tui.TestApp.new<Msg>(90, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("Cannot read system generations")
+    assert app.contains("Press h/l or 1/2")
+}
+
+test "vim motions navigate and clamp selection" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        for i in 0..30 {
+            st.system.push(sample_generation(.System, i + 1, false, false))
+        }
+        let j: u32 = 'j'
+        let k: u32 = 'k'
+        let g: u32 = 'g'
+        let big_g: u32 = 'G'
+        let d: u32 = 'd'
+        let u: u32 = 'u'
+
+        let _ = handle_key(mut st, j, 0)
+        assert st.selected == 1
+        let _ = handle_key(mut st, k, 0)
+        assert st.selected == 0
+        let _ = handle_key(mut st, k, 0)
+        assert st.selected == 0
+
+        let _ = handle_key(mut st, big_g, 0)
+        assert st.selected == 29
+        let _ = handle_key(mut st, g, 0)
+        let _ = handle_key(mut st, g, 0)
+        assert st.selected == 0
+
+        st.rows = 24
+        let _ = handle_key(mut st, d, terminal.MOD_CTRL)
+        assert st.selected == 12
+        let _ = handle_key(mut st, u, terminal.MOD_CTRL)
+        assert st.selected == 0
+        let _ = handle_key(mut st, 4u32, 0)
+        assert st.selected == 12
+    }
+}
+
+test "keys switch System and Home tabs" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let two: u32 = '2'
+        let h: u32 = 'h'
+        let l: u32 = 'l'
+        let _ = handle_key(mut st, two, 0)
+        assert st.tab is .Home
+        let _ = handle_key(mut st, h, 0)
+        assert st.tab is .System
+        let _ = handle_key(mut st, l, 0)
+        assert st.tab is .Home
+    }
+}
+
+test "drawing keeps selected bottom row visible while scrolling" {
+    let st = State.new()
+    for i in 0..40 {
+        st.system.push(sample_generation(.System, i + 1, false, false))
+    }
+    st.selected = 39
+    let app = tui.TestApp.new<Msg>(90, 20)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert st.scroll_top > 0
+    assert app.contains("40")
+    assert app.contains("40/40")
+}
+
 test "pending sizes render ellipsis and request each store path once" {
     let st = sample_state()
     // Home generation pointing at the same store path as system 603 must dedupe.

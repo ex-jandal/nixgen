@@ -1,0 +1,13 @@
+.blood/
+.direnv/
+result
+result-*
+/nixgen
+/nix_generation_explorer
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
