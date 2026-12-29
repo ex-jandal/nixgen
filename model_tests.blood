@@ -328,3 +328,36 @@ test "closure entries sort and fuzzy search" {
     assert sorted[1].name == "other-2.0"
     assert sorted[2].name == "small-1.0"
 }
+
+test "reclaim summary excludes current and booted generations" {
+    let gens: Vec<Generation> = [
+        Generation { kind: .System, number: 603, link_path: "/l/603", store_path: "/s/603", date: "2026-12-29", current: true, booted: false, closure_size: .Some(1000u64) },
+        Generation { kind: .System, number: 602, link_path: "/l/602", store_path: "/s/602", date: "2026-12-28", current: false, booted: true, closure_size: .Some(2000u64) },
+        Generation { kind: .System, number: 601, link_path: "/l/601", store_path: "/s/601", date: "2026-12-27", closure_size: .Some(3000u64) },
+        Generation { kind: .Home, number: 4, link_path: "/l/4", store_path: "/s/4", date: "2026-12-26" },
+    ]
+    let candidates = reclaim_generations(gens.view_of())
+    assert candidates.len() == 2
+    assert candidates[0].number == 601u64
+    let summary = reclaim_summary(gens.view_of())
+    assert summary.count == 2
+    assert summary.bytes == 3000u64
+    assert summary.pending == 1
+}
+
+test "groups diff lines by change kind" {
+    let lines: Vec<DiffLine> = [
+        DiffLine { text: "jq: ∅ → 1.8.2", kind: .Added },
+        DiffLine { text: "ada: 4.0.0 → ∅", kind: .Removed },
+        DiffLine { text: "brotli: 1.0 → 2.0", kind: .Changed },
+        DiffLine { text: "curl: ∅ → 8.0", kind: .Added },
+    ]
+    let groups = group_diff_lines(lines.view_of())
+    assert groups.len() == 3
+    assert groups[0].kind is .Removed
+    assert groups[0].lines.len() == 1
+    assert groups[1].kind is .Added
+    assert groups[1].lines.len() == 2
+    assert groups[2].kind is .Changed
+    assert groups[2].lines.len() == 1
+}

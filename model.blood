@@ -583,3 +583,61 @@ pub fn search_closure_entries(query: str, entries: [ClosureEntry]) -> Vec<u64> {
     for r in ranked { out.push(r.index) }
     out
 }
+
+/// One group of closure diff lines with the same change kind.
+@derive(Eq, Show)
+pub struct DiffGroup {
+    pub kind: DiffKind
+    pub lines: Vec<DiffLine>
+}
+
+/// Groups diff lines into removed, added, and changed sections in that order.
+pub fn group_diff_lines(lines: [DiffLine]) -> Vec<DiffGroup> {
+    let out = Vec.new<DiffGroup>()
+    let removed = Vec.new<DiffLine>()
+    let added = Vec.new<DiffLine>()
+    let changed = Vec.new<DiffLine>()
+    for line in lines {
+        match line.kind {
+            .Removed => removed.push(line.clone()),
+            .Added => added.push(line.clone()),
+            .Changed => changed.push(line.clone()),
+        }
+    }
+    if removed.len() > 0 { out.push(DiffGroup { kind: .Removed, lines: removed }) }
+    if added.len() > 0 { out.push(DiffGroup { kind: .Added, lines: added }) }
+    if changed.len() > 0 { out.push(DiffGroup { kind: .Changed, lines: changed }) }
+    out
+}
+
+/// Old generations that are not protected as current or booted.
+pub fn reclaim_generations(gens: [Generation]) -> Vec<Generation> {
+    let out = Vec.new<Generation>()
+    for g in gens {
+        if !g.current && !g.booted { out.push(g.clone()) }
+    }
+    out
+}
+
+/// Read-only reclaim estimate summary for old generations.
+@derive(Copy, Eq, Show)
+pub struct ReclaimSummary {
+    pub count: u64
+    pub bytes: u64
+    pub pending: u64
+}
+
+pub fn reclaim_summary(gens: [Generation]) -> ReclaimSummary {
+    let count = 0u64
+    let bytes = 0u64
+    let pending = 0u64
+    for g in gens {
+        if g.current || g.booted { continue }
+        count = count + 1
+        match g.closure_size {
+            .Some(size) => bytes = bytes + size,
+            .None => pending = pending + 1,
+        }
+    }
+    ReclaimSummary { count, bytes, pending }
+}

@@ -15,6 +15,7 @@ pub fn main() -> u8 {
         let config = tui.RunConfig { title: "nixgen" }
         let caps = terminal.caps_from_env()
         let depth = caps.color
+        let mux = caps.mux
         let rt = tui.Runtime.new<nixgen.ui.Msg>(80, 24, ui.tokens.Theme.Dark, caps, config)
         tui.Runtime.set_theme(mut rt, nixgen.ui.melange_theme(depth))
 
@@ -80,6 +81,22 @@ pub fn main() -> u8 {
                     let yreqs = nixgen.ui.take_contents_requests(mut s)
                     for r in yreqs {
                         let _ = contents_sink.send(r.clone())
+                    }
+                    let clip = nixgen.ui.take_clipboard(mut s)
+                    match clip {
+                        .Some(text) => {
+                            let seq = terminal.clip_seq_for(text, mux)
+                            if seq.len() > 0 {
+                                let bytes: [u8] = seq
+                                let _ = try {
+                                    std.sys.Stdio.write_out_or_broken_pipe(bytes)?
+                                    true
+                                } catch {
+                                    std.sys.IoError { .. } => false,
+                                }
+                            }
+                        },
+                        .None => (),
                     }
                     act
                 }},

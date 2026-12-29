@@ -9,8 +9,9 @@ and Home Manager generations. It is deliberately read-only: it never deletes gen
 garbage collector, switches profiles, edits Nix state, or requires root.
 
 It shows System and Home Manager generations plus Devenv environments with closure sizes, browses
-closure package contents, compares two closures, enumerates GC roots, explains dependency chains
-with =nix why-depends=, and supports fuzzy search over generations, Devenv projects, and packages.
+closure package contents, compares two closures, estimates reclaimable old-generation space,
+enumerates GC roots, explains dependency chains with =nix why-depends=, supports fuzzy search over
+generations, Devenv projects, and packages, and includes a help overlay and yank-path actions.
 
 * Features
 
@@ -29,13 +30,25 @@ with =nix why-depends=, and supports fuzzy search over generations, Devenv proje
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
   newest when the newest is selected), or mark a generation with =Space= to compare it against the
   selected one. Differences come from =nix store diff-closures=, with added, removed, and changed
-  packages highlighted and a signed closure-size delta.
+  packages highlighted and a signed closure-size delta. On the Devenv tab, =c= compares two project
+  environments and groups the result into *Only in FROM*, *Only in TO*, and *Changed between
+  environments* sections with package counts.
 - *Fuzzy search* — press =/=, type a query, and filter the active tab live. Generation number,
   kind, date, markers, and store path are searchable.
 - *GC roots* — press =R= for a read-only filesystem walk of =/nix/var/nix/gcroots= grouped by
   System, Home, Profile, Devenv, and Other; dangling roots are marked explicitly.
 - *Why-depends* — from a generation or a GC root, press =w=, enter a store path or package, and
   inspect the =nix why-depends= tree. Missing dependencies and command errors are shown clearly.
+  In closure contents, =w= runs why-depends from the generation root to the selected package.
+- *Reclaim estimate* — press =e= for a read-only summary of old System/Home generations and an
+  estimated reclaimable upper bound. Current and booted generations are excluded; sizes still
+  loading are shown as pending. Shared closures are counted per generation, so actual GC savings
+  may be lower.
+- *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
+  generation store path in list tabs (Devenv project path on the Devenv tab), package store path
+  in closure contents, resolved target path for GC roots, and store path for reclaim rows.
+- *Help overlay* — press =?= from any view for the scrollable key-binding and read-only reference;
+  =Esc=, =h=, or =?= closes it and returns to the previous view.
 - *Config* — optional TOML file overrides profile directories; invalid configuration displays a
   clear error instead of crashing.
 - *Home Manager module* — exposes =homeManagerModules.default= installs the package and writes the
@@ -50,6 +63,8 @@ with =nix why-depends=, and supports fuzzy search over generations, Devenv proje
 - External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
   =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
 - Closure contents browser only reads =nix path-info= output; it never modifies store paths.
+- Reclaim estimate is informational only; it never deletes generations or invokes GC.
+- Yank only emits an OSC 52 clipboard escape sequence to the terminal; no files are written.
 - =nixgen= does not invoke =nix-env --delete-generations=, =nix-collect-garbage=, =nixos-rebuild=,
   =home-manager=, or any command requiring elevated privileges.
 
@@ -130,6 +145,9 @@ profile directories.
 | =c=             | Open comparison view                                          |
 | =w=             | Why-depends prompt for the selected generation                |
 | =R=             | Open GC roots view                                            |
+| =e=             | Open read-only reclaim estimate for old generations           |
+| =y=             | Yank selected path (Devenv: project path)                     |
+| =?=             | Open help overlay                                             |
 | =r=             | Reload generations, config, and sizes                         |
 | =q=             | Quit                                                          |
 
@@ -146,7 +164,9 @@ profile directories.
 | =Esc=           | Cancel prompt, clear package filter, or return to list        |
 | =h= / =Left=    | Return to the generation list                                 |
 | =w=             | Why-depends from this generation to the selected package      |
+| =y=             | Yank selected package store path                              |
 | =r=             | Retry or reload closure contents                              |
+| =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
 ** Comparison view
@@ -159,6 +179,7 @@ profile directories.
 | =Home= / =End=  | Top / bottom                                                  |
 | =r=             | Retry the diff query                                          |
 | =Esc= / =c=     | Return to the generation list                                 |
+| =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
 ** GC roots view
@@ -170,8 +191,10 @@ profile directories.
 | =g= =g= / =G=   | Top / bottom                                                  |
 | =Home= / =End=  | Top / bottom                                                  |
 | =w=             | Why-depends prompt for a non-dangling selected root           |
+| =y=             | Yank resolved target path (or root link path if dangling)     |
 | =r=             | Reload GC roots                                               |
 | =Esc= / =Left=  | Return to the generation list                                 |
+| =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
 ** Why-depends view
@@ -184,6 +207,32 @@ profile directories.
 | =Home= / =End=  | Top / bottom                                                  |
 | =r=             | Retry the why-depends query                                   |
 | =Esc= / =c=     | Return to the previous view                                   |
+| =?=             | Open help overlay                                             |
+| =q=             | Quit                                                          |
+
+** Reclaim estimate view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move old-generation selection                                 |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =y=             | Yank selected old generation store path                       |
+| =r=             | Reload generations                                            |
+| =Esc= / =e= / =h= / =Left= | Return to generation list                          |
+| =?=             | Open help overlay                                             |
+| =q=             | Quit                                                          |
+
+** Help overlay
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Scroll help                                                   |
+| =Ctrl-D= / =Ctrl-U= | Half-page scroll                                          |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =Esc= / =h= / =Left= / =?= | Return to the previous view                         |
 | =q=             | Quit                                                          |
 
 ** Search / Why prompts
@@ -230,6 +279,10 @@ this exact format; see =fixtures/config-hm-example.toml=.
 - Closure sizes are queried per unique generation store path. Large closures can take a few seconds;
   pending cells show =…= until the background worker finishes. Closure contents are loaded on
   demand in a separate background worker and cached per root path.
+- Reclaim estimate sums closure sizes of old System/Home generations; because closures overlap, it
+  is an upper bound rather than an exact GC savings number. Pending sizes are reported explicitly.
+- Yank uses OSC 52; terminals that disable clipboard writes will ignore the sequence. nixgen itself
+  does not shell out to =xclip=, =wl-copy=, or similar tools.
 - GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
   non-link state are not enumerated.
 - Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path);

@@ -946,3 +946,157 @@ test "contents error shows message and retry, empty closure shows message" {
         assert app2.contains("No packages in closure")
     }
 }
+
+test "help overlay opens with question mark and returns to previous view" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let q: u32 = '?'
+        let _ = handle_key(mut st, q, 0)
+        assert st.view is .Help
+        assert st.help_back is .List
+        let app = tui.TestApp.new<Msg>(110, 28)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Help")
+        assert app.contains("GENERATION LIST")
+        assert app.contains("CLOSURE CONTENTS")
+        assert app.contains("yank selected path")
+        assert app.contains("HELP")
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        assert st.help_scroll == 1u64
+        let big_g: u32 = 'G'
+        let _ = handle_key(mut st, big_g, 0)
+        let app_bottom = tui.TestApp.new<Msg>(110, 28)
+        app_bottom.draw { mut v => draw(mut st, mut v) }
+        assert app_bottom.contains("RECLAIM ESTIMATE")
+        assert app_bottom.contains("READ-ONLY GUARANTEE")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        let _ = handle_key(mut st, q, 0)
+        assert st.view is .Help
+        assert st.help_back is .Contents
+        let _ = handle_key(mut st, q, 0)
+        assert st.view is .Contents
+    }
+}
+
+test "reclaim estimate view summarizes old generations and yanks paths" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, false))
+        st.system[0].store_path = "/nix/store/cur-sys"
+        st.system[0].closure_size = .Some(5000000000u64)
+        st.system.push(sample_generation(.System, 602, false, true))
+        st.system[1].store_path = "/nix/store/boot-sys"
+        st.system[1].closure_size = .Some(4000000000u64)
+        st.system.push(sample_generation(.System, 601, false, false))
+        st.system[2].store_path = "/nix/store/old-sys"
+        st.system[2].closure_size = .Some(2000000000u64)
+        st.system.push(sample_generation(.System, 600, false, false))
+        st.system[3].store_path = "/nix/store/pending-sys"
+        st.home.push(sample_generation(.Home, 4, false, false))
+        st.home[0].store_path = "/nix/store/old-home"
+        st.home[0].closure_size = .Some(1000000000u64)
+        let e: u32 = 'e'
+        let _ = handle_key(mut st, e, 0)
+        assert st.view is .Reclaim
+        let app = tui.TestApp.new<Msg>(120, 26)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Reclaim estimate")
+        assert app.contains("Old generations")
+        assert app.contains("at least")
+        assert app.contains("1 size pending")
+        assert app.contains("/nix/store/old-sys")
+        assert app.contains("/nix/store/old-home")
+        assert !app.contains("/nix/store/cur-sys")
+        assert !app.contains("/nix/store/boot-sys")
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        let _ = handle_key(mut st, j, 0)
+        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/nix/store/old-home")
+        assert take_clipboard(mut st) == .Some("/nix/store/old-home")
+        assert take_clipboard(mut st) == .None
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+    }
+}
+
+test "yank copies selected store path and Devenv project path" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/nix/store/hash603-nixos-system")
+        assert st.status.contains("Yanked")
+        let first = take_clipboard(mut st)
+        assert first == .Some("/nix/store/hash603-nixos-system")
+        let three: u32 = '3'
+        let _ = handle_key(mut st, three, 0)
+        st.devenv.push(sample_devenv(1u64, "/home/u/project/learn_c", "/nix/store/aaa-devenv-shell"))
+        st.selected = 0
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/home/u/project/learn_c")
+        let _ = take_clipboard(mut st)
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        let reqs = take_contents_requests(mut st)
+        let _ = update(mut st, Msg.ContentsLoaded { id: reqs[0].id, store_path: reqs[0].store_path.clone(), entries: sample_closure_entries() })
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0")
+        let _ = take_clipboard(mut st)
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        let _ = handle_key(mut st, esc, 0)
+        let roots_key: u32 = 'R'
+        let _ = handle_key(mut st, roots_key, 0)
+        st.roots.clear()
+        st.roots.push(nixgen.model.GcRoot {
+            kind: .Profile
+            link_path: "/nix/var/nix/gcroots/auto/x"
+            root_path: "/home/u/.local/state/nix/profiles/profile"
+            resolved_path: "/nix/store/profile-target"
+            dangling: false
+        })
+        st.roots_selected = 0
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/nix/store/profile-target")
+    }
+}
+
+test "devenv compare groups changes into only-from, only-to and changed" {
+    let st = State.new()
+    st.view = .Compare
+    st.compare = CompareView {
+        id: 1u64
+        kind: .Devenv
+        from_number: 1u64
+        to_number: 2u64
+        from_store: "/nix/store/aaa-devenv-shell"
+        to_store: "/nix/store/bbb-devenv-shell"
+        from_date: "2026-12-28 10:00"
+        to_date: "2026-12-29 10:00"
+        from_name: "learn_c"
+        to_name: "satrix"
+        loading: false
+        error: ""
+        lines: nixgen.model.parse_diff_lines("ada: 4.0.0 → ∅, -736.9 KiB\njq: ∅ → 1.8.2, 482.9 KiB\nbrotli: 1.2.1 → 1.2.0, 111.2 KiB")
+        scroll: 0u64
+    }
+    let app = tui.TestApp.new<Msg>(120, 26)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("Environment compare")
+    assert app.contains("Only in learn_c (1)")
+    assert app.contains("Only in satrix (1)")
+    assert app.contains("Changed between environments (1)")
+    assert app.contains("ada:")
+    assert app.contains("jq:")
+    assert app.contains("brotli:")
+}

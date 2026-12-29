@@ -20,6 +20,8 @@ pub enum View {
     Roots
     Why
     Contents
+    Reclaim
+    Help
 }
 
 @derive(Eq, Show)
@@ -63,6 +65,13 @@ pub fn ContentsView.new() -> ContentsView {
         selected: 0u64
         scroll: 0u64
     }
+}
+
+@derive(Eq, Show)
+pub struct CompareRow {
+    pub heading: bool
+    pub kind: nixgen.model.DiffKind
+    pub text: str
 }
 
 @derive(Eq, Show)
@@ -200,6 +209,11 @@ pub struct State {
     pub contents_seq: u64
     pub contents_outbox: Vec<ContentsRequest>
     pub contents_cache: Vec<ContentsCacheEntry>
+    pub clipboard: Option<str>
+    pub help_back: View
+    pub help_scroll: u64
+    pub reclaim_selected: u64
+    pub reclaim_scroll: u64
 }
 
 pub fn State.new() -> State {
@@ -245,6 +259,11 @@ pub fn State.new() -> State {
         contents_seq: 0u64
         contents_outbox: Vec.new<ContentsRequest>()
         contents_cache: Vec.new<ContentsCacheEntry>()
+        clipboard: .None
+        help_back: .List
+        help_scroll: 0u64
+        reclaim_selected: 0u64
+        reclaim_scroll: 0u64
     }
 }
 
@@ -653,7 +672,7 @@ priv fn compare_viewport(rows: u64) -> u64 {
 
 priv fn compare_max_scroll(s: State) -> u64 {
     let vh = compare_viewport(s.rows)
-    let n = s.compare.lines.len()
+    let n = if s.compare.kind is .Devenv { devenv_compare_rows(s).len() } else { s.compare.lines.len() }
     if n <= vh { 0 } else { n - vh }
 }
 
@@ -923,6 +942,9 @@ const K_SHIFT_R: u32 = 'R'
 const K_SLASH: u32 = '/'
 const K_THREE: u32 = '3'
 const K_O: u32 = 'o'
+const K_Y: u32 = 'y'
+const K_E: u32 = 'e'
+const K_QUESTION: u32 = '?'
 
 priv fn handle_compare_key(mut s: State, code: u32) -> tui.Action {
     if s.pending_g && code != K_G {
@@ -1290,6 +1312,287 @@ priv fn handle_contents_key(mut s: State, code: u32) -> tui.Action {
     .None
 }
 
+/// Takes a pending clipboard payload queued by a yank action.
+pub fn take_clipboard(mut s: State) -> Option<str> {
+    let out = match s.clipboard {
+        .Some(path) => .Some(path.clone()),
+        .None => .None,
+    }
+    s.clipboard = .None
+    out
+}
+
+@derive(Eq, Show)
+pub struct ReclaimItem {
+    pub kind: nixgen.model.Kind
+    pub generation: nixgen.model.Generation
+}
+
+priv fn reclaim_items(s: State) -> Vec<ReclaimItem> {
+    let out = Vec.new<ReclaimItem>()
+    for g in nixgen.model.reclaim_generations(s.system.view_of()) {
+        out.push(ReclaimItem { kind: .System, generation: g.clone() })
+    }
+    for g in nixgen.model.reclaim_generations(s.home.view_of()) {
+        out.push(ReclaimItem { kind: .Home, generation: g.clone() })
+    }
+    out
+}
+
+priv fn open_reclaim(mut s: State) {
+    s.view = .Reclaim
+    s.reclaim_selected = 0u64
+    s.reclaim_scroll = 0u64
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn close_reclaim(mut s: State) {
+    s.view = .List
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn move_reclaim_down(mut s: State, amount: u64) {
+    let n = reclaim_items(s).len()
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.reclaim_selected + amount }
+    if next > max { s.reclaim_selected = max } else { s.reclaim_selected = next }
+}
+
+priv fn move_reclaim_up(mut s: State, amount: u64) {
+    if s.reclaim_selected <= amount { s.reclaim_selected = 0 } else { s.reclaim_selected = s.reclaim_selected - amount }
+}
+
+priv fn handle_reclaim_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.pending_g && code != K_G { s.pending_g = false }
+    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT || code == K_E {
+        close_reclaim(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_reclaim_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_reclaim_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.reclaim_selected = 0u64
+            s.reclaim_scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = reclaim_items(s).len()
+        if n > 0 { s.reclaim_selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.reclaim_selected = 0u64
+        s.reclaim_scroll = 0u64
+        return .Redraw
+    }
+    if code == K_R {
+        reload(mut s)
+        return .Redraw
+    }
+    .None
+}
+
+priv fn open_help(mut s: State) {
+    if s.view is .Help { return }
+    s.help_back = s.view
+    s.help_scroll = 0u64
+    s.view = .Help
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn close_help(mut s: State) {
+    let back = s.help_back
+    s.view = back
+    s.help_back = .List
+    s.mode = .Normal
+    s.pending_g = false
+    s.prompt_kind = .None
+    s.input = ""
+    s.status = ""
+}
+
+priv fn scroll_help_down(mut s: State, amount: u64) {
+    let lines = help_lines()
+    let vh = if s.rows > 5 { s.rows - 5 } else { 1 }
+    let n = lines.len()
+    let max = if n <= vh { 0u64 } else { n - vh }
+    let next = s.help_scroll + amount
+    if next > max { s.help_scroll = max } else { s.help_scroll = next }
+}
+
+priv fn scroll_help_up(mut s: State, amount: u64) {
+    if s.help_scroll <= amount {
+        s.help_scroll = 0u64
+    } else {
+        s.help_scroll = s.help_scroll - amount
+    }
+}
+
+priv fn handle_help_key(mut s: State, code: u32) -> tui.Action {
+    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT {
+        close_help(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        scroll_help_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        scroll_help_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.help_scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let lines = help_lines()
+        let vh = if s.rows > 5 { s.rows - 5 } else { 1 }
+        let n = lines.len()
+        s.help_scroll = if n <= vh { 0u64 } else { n - vh }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.help_scroll = 0u64
+        return .Redraw
+    }
+    .None
+}
+
+priv fn selected_yank_path(s: State) -> Option<str> {
+    match s.view {
+        .List => {
+            if s.selected >= active_len(s) { return .None }
+            let g = active_generation(s, s.selected)
+            if s.tab is .Devenv && g.project.len() > 0 {
+                .Some(g.project.clone())
+            } else {
+                .Some(g.store_path.clone())
+            }
+        },
+        .Contents => {
+            if s.contents.selected >= s.contents.matches.len() { .None } else {
+                .Some(contents_entry_at(s, s.contents.selected).path)
+            }
+        },
+        .Roots => {
+            if s.roots_selected >= s.roots.len() { .None } else {
+                let r = s.roots[s.roots_selected]
+                if !r.dangling && r.resolved_path.len() > 0 {
+                    .Some(r.resolved_path.clone())
+                } else {
+                    .Some(r.root_path.clone())
+                }
+            }
+        },
+        .Reclaim => {
+            let items = reclaim_items(s)
+            if s.reclaim_selected >= items.len() { .None } else {
+                .Some(items[s.reclaim_selected].generation.store_path.clone())
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn yank_current(mut s: State) {
+    match selected_yank_path(s) {
+        .Some(path) => {
+            s.clipboard = .Some(path.clone())
+            s.status = "Yanked ${path}"
+        },
+        .None => {
+            if s.view is .List || s.view is .Contents || s.view is .Roots || s.view is .Reclaim {
+                s.status = "Nothing to yank"
+            }
+        },
+    }
+}
+
+priv fn help_lines() -> Vec<str> {
+    let lines = Vec.new<str>()
+    lines.push("GENERATION LIST")
+    lines.push("  j / k, Down / Up     move selection")
+    lines.push("  Ctrl-D / Ctrl-U      half-page down / up")
+    lines.push("  gg / G, Home / End   jump to top / bottom")
+    lines.push("  h / l, Tab           previous / next tab (System, Home, Devenv)")
+    lines.push("  1 / 2 / 3            System / Home / Devenv tab")
+    lines.push("  /                    fuzzy search the active tab")
+    lines.push("  Space                mark generation for comparison")
+    lines.push("  c / Enter            compare selected generation (or marked pair)")
+    lines.push("  o                    browse closure contents for selected generation")
+    lines.push("  w                    why-depends prompt for selected generation")
+    lines.push("  R                    read-only GC roots view")
+    lines.push("  e                    read-only reclaim estimate for old generations")
+    lines.push("  y                    yank selected path (Devenv project path on Devenv tab)")
+    lines.push("  r                    reload config, generations, and sizes")
+    lines.push("  ?                    toggle this help")
+    lines.push("  q                    quit")
+    lines.push("")
+    lines.push("CLOSURE CONTENTS")
+    lines.push("  j / k, Ctrl-D/U      move package selection")
+    lines.push("  gg / G, Home / End   top / bottom")
+    lines.push("  /                    fuzzy search packages by name or store path")
+    lines.push("  Esc                  cancel prompt, clear filter, or go back")
+    lines.push("  h / Left             return to generation list")
+    lines.push("  w                    why-depends from this generation to the selected package")
+    lines.push("  y                    yank selected package store path")
+    lines.push("  r                    retry or reload closure contents")
+    lines.push("")
+    lines.push("COMPARE VIEW")
+    lines.push("  j / k, Ctrl-D/U      scroll diff lines")
+    lines.push("  gg / G, Home / End   top / bottom")
+    lines.push("  Devenv tab           package changes grouped as only in FROM, only in TO, changed")
+    lines.push("  r                    retry comparison")
+    lines.push("  Esc / c              return to generation list")
+    lines.push("")
+    lines.push("GC ROOTS VIEW")
+    lines.push("  j / k, Ctrl-D/U      move root selection")
+    lines.push("  w                    why-depends prompt for selected non-dangling root")
+    lines.push("  y                    yank resolved target path (or root link path if dangling)")
+    lines.push("  r                    reload GC roots")
+    lines.push("  Esc / h / Left       return to generation list")
+    lines.push("")
+    lines.push("WHY-DEPENDS VIEW")
+    lines.push("  j / k, Ctrl-D/U      scroll output")
+    lines.push("  r                    retry why-depends")
+    lines.push("  Esc / c              return to previous view")
+    lines.push("")
+    lines.push("RECLAIM ESTIMATE")
+    lines.push("  j / k, Ctrl-D/U      move old-generation selection")
+    lines.push("  y                    yank selected old generation store path")
+    lines.push("  r                    reload generations")
+    lines.push("  Esc / e / h / Left   return to generation list")
+    lines.push("")
+    lines.push("READ-ONLY GUARANTEE")
+    lines.push("  nixgen never deletes generations, runs GC, switches profiles, or uses sudo.")
+    lines.push("  Reclaim estimate is informational only; shared closures may reduce real savings.")
+    lines
+}
+
 pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixgen.nix.NixBackend } {
     if s.mode is .Insert {
         return handle_insert_key(mut s, code, mods)
@@ -1305,6 +1608,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             scroll_why_down(mut s, half_page(s))
         } else if s.view is .Contents {
             move_contents_down(mut s, half_page(s))
+        } else if s.view is .Reclaim {
+            move_reclaim_down(mut s, half_page(s))
+        } else if s.view is .Help {
+            scroll_help_down(mut s, half_page(s))
         } else {
             move_down(mut s, half_page(s))
         }
@@ -1320,6 +1627,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             scroll_why_up(mut s, half_page(s))
         } else if s.view is .Contents {
             move_contents_up(mut s, half_page(s))
+        } else if s.view is .Reclaim {
+            move_reclaim_up(mut s, half_page(s))
+        } else if s.view is .Help {
+            scroll_help_up(mut s, half_page(s))
         } else {
             move_up(mut s, half_page(s))
         }
@@ -1329,6 +1640,14 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         return .None
     }
     if code == K_Q { return .Quit }
+    if code == K_QUESTION {
+        if s.view is .Help { close_help(mut s) } else { open_help(mut s) }
+        return .Redraw
+    }
+    if code == K_Y {
+        yank_current(mut s)
+        return .Redraw
+    }
     if s.view is .Compare {
         return handle_compare_key(mut s, code)
     }
@@ -1340,6 +1659,12 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     }
     if s.view is .Contents {
         return handle_contents_key(mut s, code)
+    }
+    if s.view is .Reclaim {
+        return handle_reclaim_key(mut s, code)
+    }
+    if s.view is .Help {
+        return handle_help_key(mut s, code)
     }
     if s.pending_g && code != K_G {
         s.pending_g = false
@@ -1413,6 +1738,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     }
     if code == K_O {
         open_contents(mut s)
+        return .Redraw
+    }
+    if code == K_E {
+        open_reclaim(mut s)
         return .Redraw
     }
     if code == K_SPACE {
@@ -1916,14 +2245,185 @@ priv fn draw_contents(mut s: State, mut v: tui.View<Msg>) {
     }
 }
 
+priv fn draw_help(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let lines = help_lines()
+    let vh = if s.rows > 5 { s.rows - 5 } else { 1 }
+    let n = lines.len()
+    if n <= vh {
+        s.help_scroll = 0u64
+    } else {
+        let max = n - vh
+        if s.help_scroll > max { s.help_scroll = max }
+    }
+    let pos = if n == 0 {
+        "0/0"
+    } else {
+        let top = if s.help_scroll >= n { n - 1 } else { s.help_scroll }
+        "${top + 1}/${n}"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · Esc/? close · j/k scroll")
+        v.col_keyed("help-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("help-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Help", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text("nixgen key bindings", foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.scroll("help-lines", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.help_scroll.to_u32(), scrollbar: true }) { v =>
+                for i in 0..n {
+                    let line = lines[i]
+                    let heading = line.len() > 0 && line.byte(0) != 32u8
+                    let fg = if heading { th.accent.foreground } else if line.len() == 0 { th.faint.foreground } else { th.text.foreground }
+                    v.row_keyed("help-line-${i}", width: .Fill, height: .fixed(1)) { v =>
+                        v.text(line, width: .Fill, foreground: fg, bold: heading)
+                    }
+                }
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" HELP ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" Key bindings ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            v.spacer(.Fill, .fixed(1))
+            v.text("${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+priv fn draw_reclaim(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let items = reclaim_items(s)
+    let n = items.len()
+    let used = 9u64
+    let list_h = if s.rows > used { s.rows - used } else { 1 }
+    if n == 0 {
+        s.reclaim_selected = 0u64
+        s.reclaim_scroll = 0u64
+    } else {
+        if s.reclaim_selected >= n { s.reclaim_selected = n - 1 }
+        if s.reclaim_selected < s.reclaim_scroll { s.reclaim_scroll = s.reclaim_selected }
+        if s.reclaim_selected >= s.reclaim_scroll + list_h { s.reclaim_scroll = s.reclaim_selected - list_h + 1 }
+        let max_scroll = if n <= list_h { 0u64 } else { n - list_h }
+        if s.reclaim_scroll > max_scroll { s.reclaim_scroll = max_scroll }
+    }
+    let sys_sum = nixgen.model.reclaim_summary(s.system.view_of())
+    let home_sum = nixgen.model.reclaim_summary(s.home.view_of())
+    let count = sys_sum.count + home_sum.count
+    let bytes = sys_sum.bytes + home_sum.bytes
+    let pending = sys_sum.pending + home_sum.pending
+    let est_text = if count == 0 {
+        "0 B"
+    } else if pending > 0 {
+        "at least ${nixgen.model.format_size(bytes)} (${pending} size${if pending == 1 { "" } else { "s" }} pending)"
+    } else {
+        "${nixgen.model.format_size(bytes)} upper bound"
+    }
+    let pos = if n == 0 {
+        "0/0"
+    } else {
+        let top = if s.reclaim_scroll >= n { n - 1 } else { s.reclaim_scroll }
+        "${top + 1}/${n}"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · Esc/e back · j/k move · y yank")
+        v.col_keyed("reclaim-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("reclaim-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Reclaim estimate", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text("read-only", foreground: th.quiet.foreground)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.row_keyed("reclaim-summary", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Old generations", foreground: th.faint.foreground, bold: true)
+                v.text("${count}", foreground: th.text.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("Estimated reclaimable", foreground: th.faint.foreground, bold: true)
+                v.text(est_text, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.row_keyed("reclaim-note", width: .Fill, height: .fixed(1)) { v =>
+                v.text("Upper bound only: shared closures are counted per generation; actual GC savings may be lower.", foreground: th.quiet.foreground, dim: true)
+            }
+            v.row_keyed("reclaim-columns", width: .Fill, height: .fixed(1), gap: 1, background: th.sunken) { v =>
+                v.text("", width: .fixed(1))
+                v.text("KIND", width: .fixed(9), foreground: th.title.foreground, bold: true)
+                v.text("GEN", width: .fixed(6), foreground: th.title.foreground, bold: true)
+                v.text("DATE", width: .fixed(16), foreground: th.title.foreground, bold: true)
+                v.text("CLOSURE", width: .fixed(10), foreground: th.title.foreground, bold: true)
+                v.text("STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
+            }
+            v.divider(foreground: th.border, border: .Single)
+            if n == 0 {
+                v.text(" No old generations to reclaim.", foreground: th.ok.foreground)
+                v.text(" Current and booted generations are kept.", foreground: th.faint.foreground, dim: true)
+            } else {
+                v.scroll("reclaim-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.reclaim_scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..n {
+                        let item = items[i]
+                        let g = item.generation
+                        let is_sel = i == s.reclaim_selected
+                        let row_bg = if is_sel { th.selected } else { th.base }
+                        let cursor = if is_sel { ">" } else { " " }
+                        let size_text = size_label(s, g.store_path)
+                        let kind_fg = if item.kind is .System { th.accent.foreground } else { th.ok.foreground }
+                        let fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
+                        v.row_keyed("reclaim-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(item.kind.label(), width: .fixed(9), foreground: kind_fg, bold: is_sel)
+                            v.text("${g.number}", width: .fixed(6), foreground: fg)
+                            v.text(g.date, width: .fixed(16), foreground: fg)
+                            v.text(size_text, width: .fixed(10), foreground: fg)
+                            v.text(g.store_path, width: .Fill, foreground: if is_sel { th.text.foreground } else { th.faint.foreground })
+                        }
+                    }
+                }
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" RECLAIM ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" Reclaim estimate ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            v.text("${count} old  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+priv fn devenv_compare_rows(s: State) -> Vec<CompareRow> {
+    let rows = Vec.new<CompareRow>()
+    let from_label = if s.compare.from_name.len() > 0 { s.compare.from_name.clone() } else { "#${s.compare.from_number}" }
+    let to_label = if s.compare.to_name.len() > 0 { s.compare.to_name.clone() } else { "#${s.compare.to_number}" }
+    let groups = nixgen.model.group_diff_lines(s.compare.lines.view_of())
+    for group in groups {
+        let heading = match group.kind {
+            .Removed => "Only in ${from_label} (${group.lines.len()})",
+            .Added => "Only in ${to_label} (${group.lines.len()})",
+            .Changed => "Changed between environments (${group.lines.len()})",
+        }
+        rows.push(CompareRow { heading: true, kind: group.kind, text: heading })
+        for line in group.lines {
+            rows.push(CompareRow { heading: false, kind: line.kind, text: line.text.clone() })
+        }
+    }
+    rows
+}
+
 priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
     let th = v.theme()
     let list_h = compare_viewport(s.rows)
     let n_lines = s.compare.lines.len()
-    if n_lines <= list_h {
+    let is_devenv = s.compare.kind is .Devenv
+    let devenv_rows = if is_devenv { devenv_compare_rows(s) } else { Vec.new<CompareRow>() }
+    let display_count = if is_devenv { devenv_rows.len() } else { n_lines }
+    if display_count <= list_h {
         s.compare.scroll = 0
     } else {
-        let max = n_lines - list_h
+        let max = display_count - list_h
         if s.compare.scroll > max { s.compare.scroll = max }
     }
     let from_size = nixgen.model.SizeCache.get(s.cache, s.compare.from_store)
@@ -1938,11 +2438,11 @@ priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
         (.Some(a), .Some(b)) => if b > a { th.warn.foreground } else if b < a { th.ok.foreground } else { th.quiet.foreground },
         _ => th.faint.foreground,
     }
-    let pos = if n_lines == 0 {
+    let pos = if display_count == 0 {
         "0/0"
     } else {
-        let top = if s.compare.scroll >= n_lines { n_lines - 1 } else { s.compare.scroll }
-        "${top + 1}/${n_lines}"
+        let top = if s.compare.scroll >= display_count { display_count - 1 } else { s.compare.scroll }
+        "${top + 1}/${display_count}"
     }
     let state_label = if s.compare.loading {
         "loading"
@@ -1957,7 +2457,7 @@ priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
         draw_titlebar(mut v, th, "read-only · Esc/c back · j/k scroll · r retry")
         v.col_keyed("compare-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
             v.row_keyed("compare-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
-                v.text("Compare", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(if is_devenv { "Environment compare" } else { "Compare" }, foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
                 v.text("${s.compare.kind.label()}", foreground: th.accent.foreground, bold: true)
                 v.text("${from_label} → ${to_label}", foreground: th.text.foreground, bold: true)
                 v.spacer(.Fill, .fixed(1))
@@ -1991,6 +2491,28 @@ priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
             } else if n_lines == 0 {
                 v.text(" No closure differences.", foreground: th.ok.foreground)
                 v.text(" Press Esc or c to go back.", foreground: th.faint.foreground, dim: true)
+            } else if is_devenv {
+                v.scroll("compare-lines", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.compare.scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..devenv_rows.len() {
+                        let row = devenv_rows[i]
+                        let fg = match row.kind {
+                            .Added => th.ok.foreground
+                            .Removed => th.danger.foreground
+                            .Changed => th.warn.foreground
+                        }
+                        if row.heading {
+                            v.row_keyed("diff-${i}", width: .Fill, height: .fixed(1)) { v =>
+                                v.text(" ${row.text}", width: .Fill, foreground: th.accent.foreground, bold: true)
+                            }
+                        } else {
+                            let mark = nixgen.model.DiffLine.marker(nixgen.model.DiffLine { text: row.text.clone(), kind: row.kind })
+                            v.row_keyed("diff-${i}", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                                v.text(mark, width: .fixed(2), foreground: fg, bold: true)
+                                v.text(row.text, width: .Fill, foreground: fg)
+                            }
+                        }
+                    }
+                }
             } else {
                 v.scroll("compare-lines", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.compare.scroll.to_u32(), scrollbar: true }) { v =>
                     for i in 0..n_lines {
@@ -2039,6 +2561,14 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         draw_contents(mut s, mut v)
         return
     }
+    if s.view is .Reclaim {
+        draw_reclaim(mut s, mut v)
+        return
+    }
+    if s.view is .Help {
+        draw_help(mut s, mut v)
+        return
+    }
     let th = v.theme()
     let count = active_len(s)
     let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
@@ -2083,7 +2613,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        draw_titlebar(mut v, th, "read-only · / search · o contents · c compare · R roots")
+        draw_titlebar(mut v, th, "read-only · ? help · / search · o contents")
 
         // System / Home / Devenv tab strip
         let tabs = Vec.with_capacity<tui.kit.TabItem>(3)
