@@ -8,7 +8,7 @@
 and Home Manager generations. Browsing, comparisons, overviews, GC-root inspection, and dependency
 queries are read-only. Destructive cleanup actions exist only behind explicit full-screen previews
 and exact-word confirmations; nixgen never runs sudo or edits files outside those confirmed actions.
-It also has a Links tab for configured flakes and OS symlink chains.
+It also has a Links tab for installed store flakes, configured registry flakes, and OS symlink chains.
 
 It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
 two closures, estimates reclaimable old-generation space, enumerates GC roots, explains dependency
@@ -80,8 +80,10 @@ views, and includes a help overlay and yank-path actions.
   typing =DELETE=, =DELETE ALL=, =GC=, or =OPTIMISE= before anything runs. Commands run as the
   current user through direct argv, never a shell and never sudo. Embedded Home Manager generations
   are deleted by deleting their System generation instead.
-- *Other flakes and links* — press =4= or cycle to the Links tab. It shows read-only registry
-  flakes from =nix registry list= (system, user, and global aliases with their target refs and
+- *Other flakes and links* — press =4= or cycle to the Links tab. It shows installed flakes found
+  as =/nix/store/*-source= directories containing =flake.nix= (using the flake's description when
+  present, otherwise the store basename), read-only registry flakes from =nix registry list=
+  (system, user, and global aliases with their target refs and
   local path resolutions) followed by OS symlink entries for =/etc/nix/registry.json=,
   =/etc/nix/nix.conf=, =/etc/static/nix/*=, =/run/current-system=, =/run/booted-system=, and the
   system profile link. Symlink rows show the direct target, resolved final path, and dangling
@@ -106,8 +108,8 @@ views, and includes a help overlay and yank-path actions.
   root files as a side effect.
 - Query commands are read-only: =nix path-info=, =nix store diff-closures=, =nix why-depends=, and
   =nix registry list=. Arguments are passed directly as argv, never through a shell string.
-- The Links tab only reads the registry listing and OS symlinks; it does not evaluate Nix code,
-  fetch remote flakes, or modify the registry or symlinks.
+- The Links tab only reads local flake sources in =/nix/store=, the registry listing, and OS
+  symlinks; it does not evaluate Nix code, fetch remote flakes, or modify the registry or symlinks.
 - Destructive actions are only reachable through a full-screen preview that shows the target,
   profile/link paths, exact command, warnings, and the exact word to type. Pressing =Enter= with a
   non-matching word never queues a command; =Esc= cancels.
@@ -448,7 +450,9 @@ this exact format; see =fixtures/config-hm-example.toml=.
 - GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
   non-link state are not enumerated.
 - Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path).
-- Links runs =nix registry list= to include system, user, and global registry aliases; if the
+- Links scans =/nix/store/*-source= directories for =flake.nix= and reads a top-level description
+  line without evaluating Nix; entries lacking a description use the store basename. It also runs
+  =nix registry list= to include system, user, and global registry aliases; if the
   command fails, the error is shown while OS symlink rows still load. OS links are a fixed set of
   common Nix/NixOS symlink paths and are only shown when the path is a symlink. Registry path targets
   and symlinks are checked for existence to mark dangling rows. No network fetch or Nix evaluation is

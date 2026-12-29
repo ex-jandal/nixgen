@@ -2077,7 +2077,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  Esc / e / h / Left   return to generation list")
     lines.push("")
     lines.push("LINKS VIEW (4)")
-    lines.push("  Shows other flakes from nix registry list and OS symlink chains read-only")
+    lines.push("  Shows installed store flakes, nix registry list flakes, and OS symlink chains read-only")
     lines.push("  j / k, Ctrl-D/U      move link selection")
     lines.push("  gg / G, Home / End   top / bottom")
     lines.push("  y                    yank selected resolved path or reference")
@@ -3485,7 +3485,7 @@ priv fn draw_links_tab(mut s: State, mut v: tui.View<Msg>) {
             v.row_keyed("links-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text(" OTHER FLAKES & LINKS ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
                 v.text("│", foreground: th.faint.foreground)
-                v.text("nix registry list + OS symlinks", foreground: th.quiet.foreground, width: .Fill)
+                v.text("installed store flakes + nix registry list + OS symlinks", foreground: th.quiet.foreground, width: .Fill)
                 v.text(state_label, foreground: th.quiet.foreground)
             }
             if has_error {
@@ -3513,9 +3513,15 @@ priv fn draw_links_tab(mut s: State, mut v: tui.View<Msg>) {
                         let is_sel = i == s.links_selected
                         let row_bg = if is_sel { th.selected } else { th.base }
                         let cursor = if is_sel { ">" } else { " " }
-                        let kind_fg = if entry.kind is .Registry { th.accent.foreground } else { th.link.foreground }
+                        let kind_fg = match entry.kind {
+                            .Store => th.ok.foreground,
+                            .Registry => th.accent.foreground,
+                            .Symlink => th.link.foreground,
+                        }
                         let resolved_text = if entry.dangling {
                             "dangling"
+                        } else if entry.kind is .Store {
+                            "flake.nix"
                         } else if entry.resolved.len() > 0 {
                             entry.resolved.clone()
                         } else {

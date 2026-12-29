@@ -1345,12 +1345,14 @@ pub fn sort_system_units(mut units: Vec<SystemUnit>) {
 
 @derive(Copy, Eq, Show)
 pub enum LinkKind {
+    Store
     Registry
     Symlink
 }
 
 pub fn LinkKind.label(k: LinkKind) -> str {
     match k {
+        .Store => "Flake"
         .Registry => "Registry"
         .Symlink => "Link"
     }
@@ -1377,6 +1379,39 @@ pub fn LinksInfo.new() -> LinksInfo {
         entries: Vec.new<LinkEntry>()
         error: ""
     }
+}
+
+/// Extracts a top-level `description = "..."` string from a flake.nix.
+pub fn parse_flake_description(text: str) -> str {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let key = "description"
+        if !line.starts_with(key) { continue }
+        let rest = line[key.len()..].trim()
+        if !rest.starts_with("=") { continue }
+        let val = rest[1..].trim()
+        if !val.starts_with("\"") { continue }
+        let i = 1u64
+        let end = 0u64
+        let found = false
+        while i < val.len() {
+            let b = val.byte(i)
+            if b == 92u8 && i + 1 < val.len() {
+                i = i + 2
+                continue
+            }
+            if b == 34u8 {
+                end = i
+                found = true
+                break
+            }
+            i = i + 1
+        }
+        if found { return val[1..end].clone() }
+        return ""
+    }
+    ""
 }
 
 /// Parses `nix registry list` output into registry rows.

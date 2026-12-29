@@ -535,6 +535,13 @@ test "formats cleanup command previews safely" {
     assert format_generation_numbers(nums) == "1, 2, 3"
 }
 
+test "parses flake description from flake.nix" {
+    let text = "# description = \"comment\"\n{\n  description = \"Home Manager — Nix\";\n  outputs = { };\n}\n"
+    assert parse_flake_description(text) == "Home Manager — Nix"
+    assert parse_flake_description("{ outputs = {}; }") == ""
+    assert parse_flake_description("description = 3;") == ""
+}
+
 test "parses registry list output into link rows" {
     let text = "system flake:nixpkgs path:/nix/store/abc-source\nglobal flake:home-manager github:nix-community/home-manager\nuser flake:mine path:/home/u/flake\n"
     let entries = parse_registry_list(text)

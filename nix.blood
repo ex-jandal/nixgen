@@ -1010,9 +1010,41 @@ priv fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Reads registry flakes and OS symlink chains without modifying them.
+priv fn collect_store_flakes(mut out: Vec<nixgen.model.LinkEntry>) needs { std.sys.Fs } {
+    let .Some(entries) = list_opt("/nix/store") else { return }
+    let flakes = Vec.new<nixgen.model.LinkEntry>()
+    for e in entries {
+        let base = e.name.clone()
+        if !base.ends_with("-source") { continue }
+        let path = std.path.join("/nix/store", base)
+        let flake_path = std.path.join(path, "flake.nix")
+        if !fs_exists(flake_path) { continue }
+        let desc = match text_opt(flake_path) {
+            .Some(text) => nixgen.model.parse_flake_description(text),
+            .None => "",
+        }
+        let name = if desc.len() > 0 { desc } else { base.clone() }
+        flakes.push(nixgen.model.LinkEntry {
+            kind: .Store,
+            scope: "store",
+            name,
+            target: path,
+            resolved: "",
+            dangling: false,
+        })
+    }
+    flakes.sort_by { a, b =>
+        if a.name == b.name { a.target.cmp(b.target) } else { a.name.cmp(b.name) }
+    }
+    for f in flakes { out.push(f.clone()) }
+}
+
+/// Reads installed store flakes, registry flakes, and OS symlink chains read-only.
 pub fn fetch_links() -> nixgen.model.LinksInfo needs { std.sys.Fs, std.sys.Process } {
     let info = nixgen.model.LinksInfo.new()
+    let store_entries = Vec.new<nixgen.model.LinkEntry>()
+    collect_store_flakes(mut store_entries)
+    for entry in store_entries { info.entries.push(entry.clone()) }
     let registry_text = try { run_nix(registry_list_argv())? } catch {
         NixError { message } => {
             info.error = "nix registry list failed: ${message}"

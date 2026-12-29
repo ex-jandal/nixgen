@@ -1550,9 +1550,17 @@ test "collect garbage confirmation queues command and shows output" {
     }
 }
 
-test "links tab renders registry flakes and OS symlinks and yanks targets" {
+test "links tab renders store flakes, registry flakes, and OS symlinks and yanks targets" {
     provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
         let st = State.new()
+        st.links.entries.push(nixgen.model.LinkEntry {
+            kind: .Store
+            scope: "store"
+            name: "Home Manager for Nix"
+            target: "/nix/store/hm-source"
+            resolved: ""
+            dangling: false
+        })
         st.links.entries.push(nixgen.model.LinkEntry {
             kind: .Registry
             scope: "system"
@@ -1584,7 +1592,11 @@ test "links tab renders registry flakes and OS symlinks and yanks targets" {
         let app = tui.TestApp.new<Msg>(140, 24)
         app.draw { mut v => draw(mut st, mut v) }
         assert app.contains("OTHER FLAKES & LINKS")
-        assert app.contains("nix registry list + OS symlinks")
+        assert app.contains("installed store flakes + nix registry list + OS symlinks")
+        assert app.contains("Flake")
+        assert app.contains("Home Manager for Nix")
+        assert app.contains("/nix/store/hm-source")
+        assert app.contains("flake.nix")
         assert app.contains("Registry")
         assert app.contains("flake:nixpkgs")
         assert app.contains("path:/nix/store/abc-source")
@@ -1594,20 +1606,26 @@ test "links tab renders registry flakes and OS symlinks and yanks targets" {
         assert app.contains("/nix/store/registry-target")
         assert app.contains("/run/broken-link")
         assert app.contains("dangling")
-        assert app.contains("Links (3)")
+        assert app.contains("Links (4)")
+        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert take_clipboard(mut st) == .Some("/nix/store/hm-source")
         let j: u32 = 'j'
         let _ = handle_key(mut st, j, 0)
         assert st.links_selected == 1u64
-        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert take_clipboard(mut st) == .Some("/nix/store/abc-source")
+        let _ = handle_key(mut st, j, 0)
+        assert st.links_selected == 2u64
         let _ = handle_key(mut st, y, 0)
         assert take_clipboard(mut st) == .Some("/nix/store/registry-target")
         let _ = handle_key(mut st, j, 0)
-        assert st.links_selected == 2u64
+        assert st.links_selected == 3u64
         let _ = handle_key(mut st, y, 0)
         assert take_clipboard(mut st) == .Some("/missing/target")
         let big_g: u32 = 'G'
         let _ = handle_key(mut st, big_g, 0)
-        assert st.links_selected == 2u64
+        assert st.links_selected == 3u64
         let st_err = State.new()
         st_err.top_tab = .Links
         st_err.links.error = "nix registry list failed: nix not found"
