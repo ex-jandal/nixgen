@@ -96,5 +96,13 @@ test "cleanup argv builders use direct commands without shell" {
     assert opt[2] == "optimise"
 }
 
+test "registry list argv uses direct read-only nix command" {
+    let argv = registry_list_argv()
+    assert argv.len() == 3
+    assert argv[0] == "nix"
+    assert argv[1] == "registry"
+    assert argv[2] == "list"
+}
+
 
 

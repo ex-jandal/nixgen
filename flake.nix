@@ -1,5 +1,5 @@
 {
-  description = "nixgen — read-only Nix generation explorer TUI";
+  description = "nixgen — Nix generation explorer and safe cleanup TUI";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -38,7 +38,7 @@
       toml = pkgs.formats.toml {};
     in {
       options.programs.nixgen = {
-        enable = lib.mkEnableOption "nixgen, a read-only Nix generation explorer TUI";
+        enable = lib.mkEnableOption "nixgen, a Nix generation explorer and safe cleanup TUI";
         package = lib.mkOption {
           type = lib.types.package;
           default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;

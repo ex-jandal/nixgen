@@ -22,6 +22,16 @@ pub service NixBackend default NixBackend.Live {
     fn system_overview(store_path: str) -> nixgen.model.SystemOverview fails { NixError };
     fn home_overview(store_path: str) -> nixgen.model.HomeOverview fails { NixError };
     fn unit_detail(system_store_path: str, unit_name: str) -> nixgen.model.UnitDetail fails { NixError };
+    fn links() -> nixgen.model.LinksInfo fails { NixError };
+}
+
+/// Exact argv for listing configured Nix flake registry aliases.
+pub fn registry_list_argv() -> Vec<str> {
+    let argv = Vec.with_capacity<str>(3)
+    argv.push("nix")
+    argv.push("registry")
+    argv.push("list")
+    argv
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -994,6 +1004,65 @@ pub fn fetch_devenv_generations() -> Vec<nixgen.model.Generation> needs { std.sy
     gens
 }
 
+priv fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Reads registry flakes and OS symlink chains without modifying them.
+pub fn fetch_links() -> nixgen.model.LinksInfo needs { std.sys.Fs, std.sys.Process } {
+    let info = nixgen.model.LinksInfo.new()
+    let registry_text = try { run_nix(registry_list_argv())? } catch {
+        NixError { message } => {
+            info.error = "nix registry list failed: ${message}"
+            ""
+        },
+    }
+    for entry in nixgen.model.parse_registry_list(registry_text) {
+        let dangling = false
+        if entry.resolved.len() > 0 && !fs_exists(entry.resolved) { dangling = true }
+        info.entries.push(nixgen.model.LinkEntry {
+            kind: entry.kind,
+            scope: entry.scope.clone(),
+            name: entry.name.clone(),
+            target: entry.target.clone(),
+            resolved: entry.resolved.clone(),
+            dangling,
+        })
+    }
+    let candidates = Vec.new<str>()
+    candidates.push("/etc/nix/registry.json")
+    candidates.push("/etc/nix/nix.conf")
+    candidates.push("/etc/static/nix/registry.json")
+    candidates.push("/etc/static/nix/nix.conf")
+    candidates.push("/run/current-system")
+    candidates.push("/run/booted-system")
+    candidates.push("/nix/var/nix/profiles/system")
+    for path in candidates {
+        match read_link_opt(path) {
+            .Some(target) => {
+                let resolved = resolve_opt(path)
+                let dangling = resolved is .None
+                let final_target = match resolved {
+                    .Some(p) => p,
+                    .None => "",
+                }
+                info.entries.push(nixgen.model.LinkEntry {
+                    kind: .Symlink,
+                    scope: "os",
+                    name: path.clone(),
+                    target,
+                    resolved: final_target,
+                    dangling,
+                })
+            },
+            .None => (),
+        }
+    }
+    info
+}
+
 pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError } {
         let (cfg, cfg_err) = load_config()
@@ -1093,5 +1162,9 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
 
     fn unit_detail(system_store_path: str, unit_name: str) -> nixgen.model.UnitDetail fails { NixError } {
         fetch_unit_detail(system_store_path, unit_name)?
+    }
+
+    fn links() -> nixgen.model.LinksInfo fails { NixError } {
+        fetch_links()
     }
 }

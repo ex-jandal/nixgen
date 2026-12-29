@@ -1342,3 +1342,62 @@ pub fn sort_system_units(mut units: Vec<SystemUnit>) {
         if ra != rb { ra.cmp(rb) } else { a.name.cmp(b.name) }
     }
 }
+
+@derive(Copy, Eq, Show)
+pub enum LinkKind {
+    Registry
+    Symlink
+}
+
+pub fn LinkKind.label(k: LinkKind) -> str {
+    match k {
+        .Registry => "Registry"
+        .Symlink => "Link"
+    }
+}
+
+@derive(Eq, Show)
+pub struct LinkEntry {
+    pub kind: LinkKind
+    pub scope: str
+    pub name: str
+    pub target: str
+    pub resolved: str
+    pub dangling: bool
+}
+
+@derive(Eq, Show)
+pub struct LinksInfo {
+    pub entries: Vec<LinkEntry>
+    pub error: str
+}
+
+pub fn LinksInfo.new() -> LinksInfo {
+    LinksInfo {
+        entries: Vec.new<LinkEntry>()
+        error: ""
+    }
+}
+
+/// Parses `nix registry list` output into registry rows.
+pub fn parse_registry_list(text: str) -> Vec<LinkEntry> {
+    let out = Vec.new<LinkEntry>()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 { continue }
+        let toks = Vec.new<str>()
+        for tok in line.split(" ") {
+            if tok.len() > 0 { toks.push(tok.clone()) }
+        }
+        if toks.len() < 3 { continue }
+        let scope = toks[0].clone()
+        let name = toks[1].clone()
+        let target = toks[2].clone()
+        let resolved = ""
+        if target.starts_with("path:") && target.len() > 5 {
+            resolved = target[5..].clone()
+        }
+        out.push(LinkEntry { kind: .Registry, scope, name, target, resolved, dangling: false })
+    }
+    out
+}

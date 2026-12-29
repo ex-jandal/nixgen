@@ -14,6 +14,12 @@ pub enum Msg {
 }
 
 @derive(Copy, Eq, Show)
+pub enum TopTab {
+    Generations
+    Links
+}
+
+@derive(Copy, Eq, Show)
 pub enum View {
     List
     Compare
@@ -310,6 +316,10 @@ pub struct State {
     pub home: Vec<nixgen.model.Generation>
     pub devenv: Vec<nixgen.model.Generation>
     pub tab: nixgen.model.Kind
+    pub top_tab: TopTab
+    pub links: nixgen.model.LinksInfo
+    pub links_selected: u64
+    pub links_scroll: u64
     pub selected: u64
     pub scroll_top: u64
     pub rows: u64
@@ -365,6 +375,10 @@ pub fn State.new() -> State {
         home: Vec.new<nixgen.model.Generation>()
         devenv: Vec.new<nixgen.model.Generation>()
         tab: .System
+        top_tab: .Generations
+        links: nixgen.model.LinksInfo.new()
+        links_selected: 0u64
+        links_scroll: 0u64
         selected: 0u64
         scroll_top: 0u64
         rows: 24u64
@@ -1309,20 +1323,63 @@ priv fn clamp_selection(mut s: State) {
     }
 }
 
-priv fn next_tab(kind: nixgen.model.Kind) -> nixgen.model.Kind {
-    match kind {
-        .System => .Home,
-        .Home => .Devenv,
-        .Devenv => .System,
+priv fn top_tab_index(s: State) -> u64 {
+    if s.top_tab is .Links { return 3u64 }
+    match s.tab {
+        .System => 0u64,
+        .Home => 1u64,
+        .Devenv => 2u64,
     }
 }
 
-priv fn prev_tab(kind: nixgen.model.Kind) -> nixgen.model.Kind {
-    match kind {
-        .System => .Devenv,
-        .Home => .System,
-        .Devenv => .Home,
+priv fn select_top_tab(mut s: State, idx: u64) {
+    s.pending_g = false
+    s.status = ""
+    if idx == 3u64 {
+        s.top_tab = .Links
+        return
     }
+    s.top_tab = .Generations
+    let kind: nixgen.model.Kind = match idx {
+        0u64 => .System,
+        1u64 => .Home,
+        _ => .Devenv,
+    }
+    if s.tab != kind {
+        switch_tab(mut s, kind)
+    }
+}
+
+priv fn try_tab_key(mut s: State, code: u32) -> bool {
+    if code == K_H || code == terminal.KEY_LEFT {
+        let idx = top_tab_index(s)
+        let prev = if idx == 0u64 { 3u64 } else { idx - 1u64 }
+        select_top_tab(mut s, prev)
+        return true
+    }
+    if code == K_L || code == terminal.KEY_RIGHT || code == terminal.KEY_TAB {
+        let idx = top_tab_index(s)
+        let next = if idx >= 3u64 { 0u64 } else { idx + 1u64 }
+        select_top_tab(mut s, next)
+        return true
+    }
+    if code == K_ONE {
+        select_top_tab(mut s, 0u64)
+        return true
+    }
+    if code == K_TWO {
+        select_top_tab(mut s, 1u64)
+        return true
+    }
+    if code == K_THREE {
+        select_top_tab(mut s, 2u64)
+        return true
+    }
+    if code == K_FOUR {
+        select_top_tab(mut s, 3u64)
+        return true
+    }
+    false
 }
 
 priv fn switch_tab(mut s: State, kind: nixgen.model.Kind) {
@@ -1361,6 +1418,18 @@ priv fn load_kind(kind: nixgen.model.Kind) -> (Vec<nixgen.model.Generation>, str
     }
 }
 
+priv fn load_links() -> nixgen.model.LinksInfo needs { nixgen.nix.NixBackend } {
+    try {
+        nixgen.nix.NixBackend.links()?
+    } catch {
+        nixgen.nix.NixError { message } => {
+            let info = nixgen.model.LinksInfo.new()
+            info.error = message
+            info
+        },
+    }
+}
+
 priv fn load_config_error() -> str needs { nixgen.nix.NixBackend } {
     try {
         let _ = nixgen.nix.NixBackend.config()?
@@ -1386,6 +1455,7 @@ pub fn initial_state() -> State needs { nixgen.nix.NixBackend } {
     s.system_error = serr
     s.home_error = herr
     s.devenv_error = derr
+    s.links = load_links()
     update_matches(mut s, true)
     queue_missing_sizes(mut s)
     s
@@ -1407,6 +1477,7 @@ priv fn reload(mut s: State) needs { nixgen.nix.NixBackend } {
     s.system_error = serr
     s.home_error = herr
     s.devenv_error = derr
+    s.links = load_links()
     s.size_error = ""
     s.mark_number = .None
     apply_cached_sizes(mut s)
@@ -1431,12 +1502,13 @@ const K_CTRL_D: u32 = 4
 const K_CTRL_U: u32 = 21
 const K_ONE: u32 = '1'
 const K_TWO: u32 = '2'
+const K_THREE: u32 = '3'
+const K_FOUR: u32 = '4'
 const K_C: u32 = 'c'
 const K_SPACE: u32 = ' '
 const K_W: u32 = 'w'
 const K_SHIFT_R: u32 = 'R'
 const K_SLASH: u32 = '/'
-const K_THREE: u32 = '3'
 const K_O: u32 = 'o'
 const K_Y: u32 = 'y'
 const K_E: u32 = 'e'
@@ -1778,9 +1850,72 @@ priv fn handle_help_key(mut s: State, code: u32) -> tui.Action {
     .None
 }
 
+priv fn links_count(s: State) -> u64 {
+    s.links.entries.len()
+}
+
+priv fn move_links_down(mut s: State, amount: u64) {
+    let n = links_count(s)
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.links_selected + amount }
+    if next > max { s.links_selected = max } else { s.links_selected = next }
+}
+
+priv fn move_links_up(mut s: State, amount: u64) {
+    if s.links_selected <= amount { s.links_selected = 0 } else { s.links_selected = s.links_selected - amount }
+}
+
+priv fn handle_links_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.pending_g && code != K_G { s.pending_g = false }
+    if try_tab_key(mut s, code) { return .Redraw }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.links_selected = 0u64
+            s.links_scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_links_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_links_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = links_count(s)
+        if n > 0 { s.links_selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.links_selected = 0u64
+        s.links_scroll = 0u64
+        return .Redraw
+    }
+    if code == K_R {
+        reload(mut s)
+        return .Redraw
+    }
+    .None
+}
+
 priv fn selected_yank_path(s: State) -> Option<str> {
+    if s.view is .List && s.top_tab is .Links {
+        if s.links_selected >= links_count(s) { return .None }
+        let entry = s.links.entries[s.links_selected]
+        if entry.resolved.len() > 0 {
+            return .Some(entry.resolved.clone())
+        }
+        return .Some(entry.target.clone())
+    }
     match s.view {
         .List => {
+            if s.top_tab is .Links { return .None }
             if s.selected >= active_len(s) { return .None }
             let g = active_generation(s, s.selected)
             if s.tab is .Devenv && g.project.len() > 0 {
@@ -1857,8 +1992,8 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  j / k, Down / Up     move selection")
     lines.push("  Ctrl-D / Ctrl-U      half-page down / up")
     lines.push("  gg / G, Home / End   jump to top / bottom")
-    lines.push("  h / l, Tab           previous / next tab (System, Home, Devenv)")
-    lines.push("  1 / 2 / 3            System / Home / Devenv tab")
+    lines.push("  h / l, Tab           previous / next tab (System, Home, Devenv, Links)")
+    lines.push("  1..4                 System / Home / Devenv / Links tab")
     lines.push("  /                    fuzzy search the active tab")
     lines.push("  Space                mark generation for comparison")
     lines.push("  c / Enter            compare generation; on Devenv tab open environment overview")
@@ -1940,6 +2075,14 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  p                    optimise store / packages cleaner (type OPTIMISE)")
     lines.push("  r                    reload generations")
     lines.push("  Esc / e / h / Left   return to generation list")
+    lines.push("")
+    lines.push("LINKS VIEW (4)")
+    lines.push("  Shows other flakes from nix registry list and OS symlink chains read-only")
+    lines.push("  j / k, Ctrl-D/U      move link selection")
+    lines.push("  gg / G, Home / End   top / bottom")
+    lines.push("  y                    yank selected resolved path or reference")
+    lines.push("  r                    reload registry and links")
+    lines.push("  1..4, h / l, Tab     switch top-level tabs")
     lines.push("")
     lines.push("SAFETY & PRIVILEGES")
     lines.push("  Normal browsing, comparisons, roots, and overviews remain read-only.")
@@ -2909,6 +3052,8 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_home_info_down(mut s, half_page(s))
         } else if s.view is .UnitDetail {
             move_unit_detail_down(mut s, half_page(s))
+        } else if s.view is .List && s.top_tab is .Links {
+            move_links_down(mut s, half_page(s))
         } else {
             move_down(mut s, half_page(s))
         }
@@ -2934,6 +3079,8 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_home_info_up(mut s, half_page(s))
         } else if s.view is .UnitDetail {
             move_unit_detail_up(mut s, half_page(s))
+        } else if s.view is .List && s.top_tab is .Links {
+            move_links_up(mut s, half_page(s))
         } else {
             move_up(mut s, half_page(s))
         }
@@ -2981,6 +3128,9 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     if s.view is .UnitDetail {
         return handle_unit_detail_key(mut s, code)
     }
+    if s.view is .List && s.top_tab is .Links {
+        return handle_links_key(mut s, code)
+    }
     if s.pending_g && code != K_G {
         s.pending_g = false
     }
@@ -2992,31 +3142,7 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         move_up(mut s, 1)
         return .Redraw
     }
-    if code == K_H || code == terminal.KEY_LEFT {
-        let prev = prev_tab(s.tab)
-        switch_tab(mut s, prev)
-        return .Redraw
-    }
-    if code == K_L || code == terminal.KEY_RIGHT {
-        let next = next_tab(s.tab)
-        switch_tab(mut s, next)
-        return .Redraw
-    }
-    if code == K_ONE {
-        switch_tab(mut s, .System)
-        return .Redraw
-    }
-    if code == K_TWO {
-        switch_tab(mut s, .Home)
-        return .Redraw
-    }
-    if code == K_THREE {
-        switch_tab(mut s, .Devenv)
-        return .Redraw
-    }
-    if code == terminal.KEY_TAB {
-        let next = next_tab(s.tab)
-        switch_tab(mut s, next)
+    if try_tab_key(mut s, code) {
         return .Redraw
     }
     if code == K_G {
@@ -3308,6 +3434,123 @@ priv fn draw_prompt(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
             v.text("▏", foreground: th.accent.foreground)
             v.spacer(.Fill, .fixed(1))
             v.text("Enter run  Esc cancel", foreground: th.faint.foreground, dim: true)
+        }
+    }
+}
+
+priv fn draw_top_tabs(mut v: tui.View<Msg>, s: State) {
+    let tabs = Vec.with_capacity<tui.kit.TabItem>(4)
+    tabs.push(tui.kit.TabItem { label: "System (${s.system.len()})" })
+    tabs.push(tui.kit.TabItem { label: "Home (${s.home.len()})" })
+    tabs.push(tui.kit.TabItem { label: "Devenv (${s.devenv.len()})" })
+    tabs.push(tui.kit.TabItem { label: "Links (${s.links.entries.len()})" })
+    let active_ix: u64 = if s.top_tab is .Links {
+        3u64
+    } else {
+        match s.tab {
+            .System => 0u64,
+            .Home => 1u64,
+            .Devenv => 2u64,
+        }
+    }
+    tui.kit.tabs(mut v, "tabs", tabs, active_ix)
+}
+
+priv fn draw_links_tab(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let n = s.links.entries.len()
+    let has_error = s.links.error.len() > 0
+    let fixed = if has_error { 9u64 } else { 8u64 }
+    let list_h = if s.rows > fixed { s.rows - fixed } else { 1u64 }
+    if n == 0 {
+        s.links_selected = 0
+        s.links_scroll = 0
+    } else {
+        if s.links_selected >= n { s.links_selected = n - 1 }
+        if n <= list_h {
+            s.links_scroll = 0
+        } else {
+            if s.links_scroll > n - list_h { s.links_scroll = n - list_h }
+            if s.links_selected < s.links_scroll { s.links_scroll = s.links_selected }
+            if s.links_selected >= s.links_scroll + list_h { s.links_scroll = s.links_selected - list_h + 1 }
+        }
+    }
+    let error = s.links.error.clone()
+    let pos = if n == 0 { "0/0" } else { "${s.links_selected + 1}/${n}" }
+    let state_label = if has_error { "error" } else if n == 0 { "empty" } else { "${n} entries" }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · j/k move · y yank · r reload · h/l or 1..4 tabs · ? help")
+        draw_top_tabs(mut v, s)
+        v.col_keyed("links-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("links-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text(" OTHER FLAKES & LINKS ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("nix registry list + OS symlinks", foreground: th.quiet.foreground, width: .Fill)
+                v.text(state_label, foreground: th.quiet.foreground)
+            }
+            if has_error {
+                v.row_keyed("links-error", width: .Fill, height: .fixed(1)) { v =>
+                    v.text(" ${error}", foreground: th.danger.foreground, width: .Fill, wrap: true)
+                }
+            }
+            v.divider(foreground: th.border, border: .Single)
+            v.row_keyed("links-columns", width: .Fill, height: .fixed(1), gap: 1, background: th.sunken) { v =>
+                v.text("", width: .fixed(1))
+                v.text("TYPE", width: .fixed(8), foreground: th.title.foreground, bold: true)
+                v.text("SCOPE", width: .fixed(7), foreground: th.title.foreground, bold: true)
+                v.text("NAME", width: .fixed(32), foreground: th.title.foreground, bold: true)
+                v.text("TARGET / REF", width: .fixed(36), foreground: th.title.foreground, bold: true)
+                v.text("RESOLVED", width: .Fill, foreground: th.title.foreground, bold: true)
+            }
+            if n == 0 {
+                if !has_error {
+                    v.text(" No flakes or links found.", foreground: th.quiet.foreground)
+                }
+            } else {
+                v.scroll("links-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.links_scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..n {
+                        let entry = s.links.entries[i]
+                        let is_sel = i == s.links_selected
+                        let row_bg = if is_sel { th.selected } else { th.base }
+                        let cursor = if is_sel { ">" } else { " " }
+                        let kind_fg = if entry.kind is .Registry { th.accent.foreground } else { th.link.foreground }
+                        let resolved_text = if entry.dangling {
+                            "dangling"
+                        } else if entry.resolved.len() > 0 {
+                            entry.resolved.clone()
+                        } else {
+                            "--"
+                        }
+                        let resolved_fg = if entry.dangling {
+                            th.danger.foreground
+                        } else if is_sel {
+                            th.text.foreground
+                        } else {
+                            th.quiet.foreground
+                        }
+                        v.row_keyed("link-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(entry.kind.label(), width: .fixed(8), foreground: kind_fg, bold: is_sel)
+                            v.text(entry.scope, width: .fixed(7), foreground: th.quiet.foreground)
+                            v.text(entry.name, width: .fixed(32), foreground: if is_sel { th.text.foreground } else { th.quiet.foreground }, bold: is_sel)
+                            v.text(entry.target, width: .fixed(36), foreground: if is_sel { th.text.foreground } else { th.faint.foreground })
+                            v.text(resolved_text, width: .Fill, foreground: resolved_fg)
+                        }
+                    }
+                }
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" NORMAL ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" LINKS ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground, width: .Fill)
+            } else {
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.text("${state_label}  ${pos} ", foreground: th.quiet.foreground)
         }
     }
 }
@@ -4414,6 +4657,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         draw_cleanup(mut s, mut v)
         return
     }
+    if s.view is .List && s.top_tab is .Links {
+        draw_links_tab(mut s, mut v)
+        return
+    }
     let th = v.theme()
     let count = active_len(s)
     let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
@@ -4430,11 +4677,6 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
 
     let active: nixgen.model.Kind = s.tab
-    let active_ix: u64 = match s.tab {
-        .System => 0u64,
-        .Home => 1u64,
-        .Devenv => 2u64,
-    }
     let err: str = if s.config_error.len() > 0 {
         s.config_error.clone()
     } else {
@@ -4458,14 +4700,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        draw_titlebar(mut v, th, "read-only · ? help · / search · o overview")
+        draw_titlebar(mut v, th, "read-only · ? help · / search · o overview · 4 links")
 
-        // System / Home / Devenv tab strip
-        let tabs = Vec.with_capacity<tui.kit.TabItem>(3)
-        tabs.push(tui.kit.TabItem { label: "System (${s.system.len()})" })
-        tabs.push(tui.kit.TabItem { label: "Home (${s.home.len()})" })
-        tabs.push(tui.kit.TabItem { label: "Devenv (${s.devenv.len()})" })
-        tui.kit.tabs(mut v, "tabs", tabs, active_ix)
+        // System / Home / Devenv / Links tab strip
+        draw_top_tabs(mut v, s)
 
         if s.size_error.len() > 0 {
             v.row_keyed("size-error", width: .Fill, height: .fixed(2), background: th.raised, padding: .x(1)) { v =>
@@ -4494,10 +4732,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             v.divider(foreground: th.border, border: .Single)
             if err.len() > 0 {
                 v.text(" ${err}", foreground: th.danger.foreground, wrap: true)
-                v.text(" Press h/l or 1/2/3 to switch tabs, / to search, r to reload, q to quit.", foreground: th.quiet.foreground, dim: true)
+                v.text(" Press h/l or 1..4 to switch tabs, / to search, r to reload, q to quit.", foreground: th.quiet.foreground, dim: true)
             } else if count == 0 {
                 v.text(" ${empty_msg}", foreground: th.quiet.foreground)
-                v.text(" Press h/l or 1/2/3 to switch tabs, / to search, r to reload, q to quit.", foreground: th.faint.foreground, dim: true)
+                v.text(" Press h/l or 1..4 to switch tabs, / to search, r to reload, q to quit.", foreground: th.faint.foreground, dim: true)
             } else {
                 v.scroll("gen-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.scroll_top.to_u32(), scrollbar: true }) { v =>
                     if active is .Devenv {

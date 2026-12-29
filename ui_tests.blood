@@ -47,8 +47,8 @@ test "draws clear backend error instead of panicking" {
     st.system_error = "Cannot read system generations at /nix/var/nix/profiles"
     let app = tui.TestApp.new<Msg>(90, 24)
     app.draw { mut v => draw(mut st, mut v) }
-    assert app.contains("Cannot read system generations")
-    assert app.contains("Press h/l or 1/2")
+        assert app.contains("Cannot read system generations")
+        assert app.contains("Press h/l or 1..4")
 }
 
 test "vim motions navigate and clamp selection" {
@@ -695,15 +695,21 @@ test "devenv tab renders project rows and cycles with tabs" {
         assert app2.contains("Devenv")
         let l: u32 = 'l'
         let _ = handle_key(mut st, l, 0)
-        assert st.tab is .System
+        assert st.top_tab is .Links
+        assert st.tab is .Devenv
         let h: u32 = 'h'
         let _ = handle_key(mut st, h, 0)
+        assert st.top_tab is .Generations
         assert st.tab is .Devenv
         let tab = terminal.KEY_TAB
         let _ = handle_key(mut st, tab, 0)
+        assert st.top_tab is .Links
+        let _ = handle_key(mut st, tab, 0)
+        assert st.top_tab is .Generations
         assert st.tab is .System
         let two: u32 = '2'
         let _ = handle_key(mut st, two, 0)
+        assert st.top_tab is .Generations
         assert st.tab is .Home
     }
 }
@@ -802,7 +808,7 @@ test "help overlay opens with question mark and returns to previous view" {
         let _ = handle_key(mut st, big_g, 0)
         let app_bottom = tui.TestApp.new<Msg>(110, 28)
         app_bottom.draw { mut v => draw(mut st, mut v) }
-        assert app_bottom.contains("RECLAIM & CLEANUP")
+        assert app_bottom.contains("LINKS VIEW")
         assert app_bottom.contains("SAFETY & PRIVILEGES")
         let esc = terminal.KEY_ESCAPE
         let _ = handle_key(mut st, esc, 0)
@@ -1541,5 +1547,73 @@ test "collect garbage confirmation queues command and shows output" {
         let esc = terminal.KEY_ESCAPE
         let _ = handle_key(mut st, esc, 0)
         assert st.view is .Reclaim
+    }
+}
+
+test "links tab renders registry flakes and OS symlinks and yanks targets" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.links.entries.push(nixgen.model.LinkEntry {
+            kind: .Registry
+            scope: "system"
+            name: "flake:nixpkgs"
+            target: "path:/nix/store/abc-source"
+            resolved: "/nix/store/abc-source"
+            dangling: false
+        })
+        st.links.entries.push(nixgen.model.LinkEntry {
+            kind: .Symlink
+            scope: "os"
+            name: "/etc/nix/registry.json"
+            target: "/etc/static/nix/registry.json"
+            resolved: "/nix/store/registry-target"
+            dangling: false
+        })
+        st.links.entries.push(nixgen.model.LinkEntry {
+            kind: .Symlink
+            scope: "os"
+            name: "/run/broken-link"
+            target: "/missing/target"
+            resolved: ""
+            dangling: true
+        })
+        let four: u32 = '4'
+        let _ = handle_key(mut st, four, 0)
+        assert st.top_tab is .Links
+        assert st.view is .List
+        let app = tui.TestApp.new<Msg>(140, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("OTHER FLAKES & LINKS")
+        assert app.contains("nix registry list + OS symlinks")
+        assert app.contains("Registry")
+        assert app.contains("flake:nixpkgs")
+        assert app.contains("path:/nix/store/abc-source")
+        assert app.contains("/nix/store/abc-source")
+        assert app.contains("/etc/nix/registry.json")
+        assert app.contains("/etc/static/nix/registry.json")
+        assert app.contains("/nix/store/registry-target")
+        assert app.contains("/run/broken-link")
+        assert app.contains("dangling")
+        assert app.contains("Links (3)")
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        assert st.links_selected == 1u64
+        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert take_clipboard(mut st) == .Some("/nix/store/registry-target")
+        let _ = handle_key(mut st, j, 0)
+        assert st.links_selected == 2u64
+        let _ = handle_key(mut st, y, 0)
+        assert take_clipboard(mut st) == .Some("/missing/target")
+        let big_g: u32 = 'G'
+        let _ = handle_key(mut st, big_g, 0)
+        assert st.links_selected == 2u64
+        let st_err = State.new()
+        st_err.top_tab = .Links
+        st_err.links.error = "nix registry list failed: nix not found"
+        let app_err = tui.TestApp.new<Msg>(140, 24)
+        app_err.draw { mut v => draw(mut st_err, mut v) }
+        assert app_err.contains("nix registry list failed")
+        assert app_err.contains("error")
     }
 }

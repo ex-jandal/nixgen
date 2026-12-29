@@ -534,3 +534,21 @@ test "formats cleanup command previews safely" {
     let nums: [u64] = [1, 2, 3]
     assert format_generation_numbers(nums) == "1, 2, 3"
 }
+
+test "parses registry list output into link rows" {
+    let text = "system flake:nixpkgs path:/nix/store/abc-source\nglobal flake:home-manager github:nix-community/home-manager\nuser flake:mine path:/home/u/flake\n"
+    let entries = parse_registry_list(text)
+    assert entries.len() == 3
+    assert entries[0].kind is .Registry
+    assert entries[0].scope == "system"
+    assert entries[0].name == "flake:nixpkgs"
+    assert entries[0].target == "path:/nix/store/abc-source"
+    assert entries[0].resolved == "/nix/store/abc-source"
+    assert !entries[0].dangling
+    assert entries[1].scope == "global"
+    assert entries[1].target == "github:nix-community/home-manager"
+    assert entries[1].resolved == ""
+    assert entries[2].scope == "user"
+    assert entries[2].resolved == "/home/u/flake"
+}
+

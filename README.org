@@ -8,6 +8,7 @@
 and Home Manager generations. Browsing, comparisons, overviews, GC-root inspection, and dependency
 queries are read-only. Destructive cleanup actions exist only behind explicit full-screen previews
 and exact-word confirmations; nixgen never runs sudo or edits files outside those confirmed actions.
+It also has a Links tab for configured flakes and OS symlink chains.
 
 It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
 two closures, estimates reclaimable old-generation space, enumerates GC roots, explains dependency
@@ -79,6 +80,12 @@ views, and includes a help overlay and yank-path actions.
   typing =DELETE=, =DELETE ALL=, =GC=, or =OPTIMISE= before anything runs. Commands run as the
   current user through direct argv, never a shell and never sudo. Embedded Home Manager generations
   are deleted by deleting their System generation instead.
+- *Other flakes and links* — press =4= or cycle to the Links tab. It shows read-only registry
+  flakes from =nix registry list= (system, user, and global aliases with their target refs and
+  local path resolutions) followed by OS symlink entries for =/etc/nix/registry.json=,
+  =/etc/nix/nix.conf=, =/etc/static/nix/*=, =/run/current-system=, =/run/booted-system=, and the
+  system profile link. Symlink rows show the direct target, resolved final path, and dangling
+  status. Press =y= to yank the resolved path (or target/ref when unresolved).
 - *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
   generation store path in list tabs (Devenv project path on the Devenv tab), selected path in the
   System, Home Manager, Devenv, or unit detail overviews, resolved target path for GC roots, and
@@ -97,8 +104,10 @@ views, and includes a help overlay and yank-path actions.
 - GC roots are enumerated by reading =/nix/var/nix/gcroots= with filesystem calls. =nix-store --gc
   --print-roots= is intentionally not used because it can remove stale root links and temporary
   root files as a side effect.
-- Query commands are read-only: =nix path-info=, =nix store diff-closures=, and =nix why-depends=.
-  Arguments are passed directly as argv, never through a shell string.
+- Query commands are read-only: =nix path-info=, =nix store diff-closures=, =nix why-depends=, and
+  =nix registry list=. Arguments are passed directly as argv, never through a shell string.
+- The Links tab only reads the registry listing and OS symlinks; it does not evaluate Nix code,
+  fetch remote flakes, or modify the registry or symlinks.
 - Destructive actions are only reachable through a full-screen preview that shows the target,
   profile/link paths, exact command, warnings, and the exact word to type. Pressing =Enter= with a
   non-matching word never queues a command; =Esc= cancels.
@@ -192,8 +201,8 @@ profile directories.
 | =Ctrl-D= / =Ctrl-U= | Half-page down / up                                      |
 | =g= =g= / =G=   | Jump to top / bottom                                          |
 | =Home= / =End=  | Jump to top / bottom                                          |
-| =h= / =l=       | Previous / next tab (System → Home → Devenv)                  |
-| =1= / =2= / =3= | Switch to System / Home / Devenv tab                          |
+| =h= / =l=       | Previous / next tab (System → Home → Devenv → Links)          |
+| =1= / =2= / =3= / =4= | Switch to System / Home / Devenv / Links tabs             |
 | =Tab=           | Cycle to the next tab                                         |
 | =/=             | Open fuzzy search prompt                                      |
 | =Enter=         | Keep search filter (in search prompt) or compare              |
@@ -334,6 +343,20 @@ profile directories.
 | =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
+** Links view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move link selection                                           |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =y=             | Yank resolved path or target/reference                        |
+| =r=             | Reload registry flakes and OS links                           |
+| =h= / =l= / =Tab= / =1=..=4= | Switch top-level tabs                           |
+| =?=             | Open help overlay                                             |
+| =q=             | Quit                                                          |
+
 ** Confirmation and cleanup result views
 
 The confirmation view lists the exact target, paths, warnings, and argv, and shows the word that
@@ -425,13 +448,18 @@ this exact format; see =fixtures/config-hm-example.toml=.
 - GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
   non-link state are not enumerated.
 - Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path).
+- Links runs =nix registry list= to include system, user, and global registry aliases; if the
+  command fails, the error is shown while OS symlink rows still load. OS links are a fixed set of
+  common Nix/NixOS symlink paths and are only shown when the path is a symlink. Registry path targets
+  and symlinks are checked for existence to mark dangling rows. No network fetch or Nix evaluation is
+  performed.
 
 * Project layout
 
 | File | Purpose |
 |------+---------|
-| =model.blood= | Pure model/parsing/matching: generations, sizes, diff lines, GC roots, why-output, overview parsers, fuzzy search, config TOML |
-| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, GC root walk, overview collection, config file loading |
+| =model.blood= | Pure model/parsing/matching: generations, sizes, diff lines, GC roots, why-output, registry parser, overview parsers, fuzzy search, config TOML |
+| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, registry/link collection, GC root walk, overview collection, config file loading |
 | =ui.blood= | TUI state, key handling, background worker entry points, Melange Dark rendering |
 | =main.blood= | TUI runtime, channels, scoped background workers |
 | =model_tests.blood=, =nix_tests.blood=, =ui_tests.blood= | Unit and UI tests |
@@ -447,10 +475,11 @@ nix flake check
 #+end_src
 
 Tests do not run Nix against the host for feature behavior: parsing, diff classification, GC-root
-classification, fuzzy search, config parsing, argv construction, cache deduplication, and UI state
-transitions are tested with real saved fixtures and in-memory state. Destructive cleanup tests verify
-argv, protected-generation guards, typed confirmation gates, and cancellation without executing any
-destructive command against the host. PTY smoke checks exercise the real Nix integration.
+classification, fuzzy search, registry parsing, config parsing, argv construction, cache
+deduplication, and UI state transitions are tested with real saved fixtures and in-memory state.
+Destructive cleanup tests verify argv, protected-generation guards, typed confirmation gates, and
+cancellation without executing any destructive command against the host. PTY smoke checks exercise
+the real Nix integration.
 
 Fixtures currently include:
 
