@@ -155,3 +155,49 @@ test "formats signed closure size deltas" {
     assert format_size_delta(1024, 2048) == "+1.0 KiB"
     assert format_size_delta(3u64 * 1024, 1024) == "-2.0 KiB"
 }
+
+test "classifies real GC root paths" {
+    assert classify_gc_root("/nix/var/nix/profiles/system-603-link", "/nix/store/x-nixos-system-y") == .System
+    assert classify_gc_root("/run/current-system", "/nix/store/x-nixos-system-y") == .System
+    assert classify_gc_root("/home/u/.local/state/home-manager/gcroots/current-home", "/nix/store/x-home-manager-generation") == .Home
+    assert classify_gc_root("/home/u/.local/state/nix/profiles/profile-299-link", "/nix/store/x-user-environment") == .Profile
+    assert classify_gc_root("/nix/var/nix/profiles/per-user/root/channels-1-link", "/nix/store/x-nixos") == .Profile
+    assert classify_gc_root("/home/u/project/.devenv/bash-bash", "/nix/store/x-bash") == .Devenv
+    assert classify_gc_root("/home/u/.cache/nix/flake-registry.json", "/nix/store/x-flake-registry.json") == .Other
+    assert RootKind.label(.System) == "System"
+    assert RootKind.label(.Other) == "Other"
+}
+
+test "builds and sorts GC roots including dangling ones" {
+    let a = make_gc_root("/gcroots/auto/a", "/home/u/.devenv/bash-bash", .Some("/nix/store/x-bash"))
+    assert !a.dangling && a.kind is .Devenv && a.resolved_path == "/nix/store/x-bash"
+    let b = make_gc_root("/gcroots/auto/b", "/nix/var/nix/profiles/system-603-link", .None)
+    assert b.dangling && b.kind is .System && b.resolved_path == ""
+    let c = make_gc_root("/gcroots/auto/c", "/home/u/.local/state/nix/profiles/profile-1-link", .Some("/nix/store/x-user-environment"))
+    let d = make_gc_root("/gcroots/auto/d", "/nix/var/nix/profiles/system-602-link", .Some("/nix/store/y-nixos-system-y"))
+    let roots: Vec<GcRoot> = []
+    roots.push(a)
+    roots.push(b)
+    roots.push(c)
+    roots.push(d)
+    sort_gc_roots(mut roots)
+    assert roots[0].kind is .System
+    assert roots[0].root_path == "/nix/var/nix/profiles/system-602-link"
+    assert roots[1].kind is .System
+    assert roots[2].kind is .Profile
+    assert roots[3].kind is .Devenv
+}
+
+test "parses real why-depends fixtures and strips ANSI" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/why-depends-system-bash.txt")?
+        let lines = parse_why_output(text)
+        assert lines.len() == 2
+        assert lines[0] == "/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305"
+        assert lines[1] == "└───/nix/store/1cyiaq51190ixf0i9zs3rk4wqrfcxsvl-bash-5.3p20"
+        let none_text = std.sys.Fs.read_text("fixtures/why-depends-not-dep.txt")?
+        let none_lines = parse_why_output(none_text)
+        assert none_lines.len() == 1
+        assert none_lines[0] == "'/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305' does not depend on '/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2'"
+    }
+}

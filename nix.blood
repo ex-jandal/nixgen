@@ -15,6 +15,8 @@ pub service NixBackend default NixBackend.Live {
     fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError };
     fn closure_size(store_path: str) -> u64 fails { NixError };
     fn diff_closures(from_path: str, to_path: str) -> str fails { NixError };
+    fn gc_roots() -> Vec<nixgen.model.GcRoot> fails { NixError };
+    fn why_depends(root_path: str, dependency: str) -> str fails { NixError };
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -27,6 +29,16 @@ pub fn path_info_argv(store_path: str) -> Vec<str> {
     argv.push("-s")
     argv.push("-S")
     argv.push(store_path.clone())
+    argv
+}
+
+/// Exact argv for explaining a dependency with `nix why-depends`.
+pub fn why_depends_argv(root_path: str, dependency: str) -> Vec<str> {
+    let argv = Vec.with_capacity<str>(4)
+    argv.push("nix")
+    argv.push("why-depends")
+    argv.push(root_path.clone())
+    argv.push(dependency.clone())
     argv
 }
 
@@ -208,13 +220,13 @@ priv fn serve_number_for_target(
     nixgen.model.latest_number_for_store_path(gens, resolved)
 }
 
-priv fn run_nix(argv: Vec<str>) -> str needs { std.sys.Process } fails { NixError } {
+priv fn run_nix_raw(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { NixError } {
     let cmd = std.sys.command("nix")
     let n = argv.len()
     for i in 1..n {
         std.sys.arg(mut cmd, argv[i])
     }
-    let out = try { std.sys.Process.run(cmd)? } catch {
+    try { std.sys.Process.run(cmd)? } catch {
         std.sys.Nonzero { output } => {
             let msg = output.stderr.trim()
             if msg.len() > 0 {
@@ -227,7 +239,10 @@ priv fn run_nix(argv: Vec<str>) -> str needs { std.sys.Process } fails { NixErro
             fail NixError { message: "Cannot run `nix` (is Nix installed and on PATH?)" }
         },
     }
-    out.stdout
+}
+
+priv fn run_nix(argv: Vec<str>) -> str needs { std.sys.Process } fails { NixError } {
+    run_nix_raw(argv)?.stdout
 }
 
 /// Runs the closure-size query through `std.sys.Process` with direct argv (no shell).
@@ -242,6 +257,45 @@ pub fn fetch_closure_size(store_path: str) -> u64 needs { std.sys.Process } fail
 /// Runs `nix store diff-closures` through `std.sys.Process` with direct argv (no shell).
 pub fn fetch_diff_closures(from_path: str, to_path: str) -> str needs { std.sys.Process } fails { NixError } {
     run_nix(diff_closures_argv(from_path, to_path))?
+}
+
+/// Runs `nix why-depends` through `std.sys.Process` with direct argv (no shell).
+/// The no-dependency answer is written to stderr with exit 0, so return it when stdout is empty.
+pub fn fetch_why_depends(root_path: str, dependency: str) -> str needs { std.sys.Process } fails { NixError } {
+    let out = run_nix_raw(why_depends_argv(root_path, dependency))?
+    let stdout = out.stdout
+    let stderr = out.stderr
+    if stdout.trim().len() > 0 { stdout } else { stderr.trim().clone() }
+}
+
+priv fn collect_gc_links(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 4u64 { return }
+    let .Some(entries) = list_opt(dir) else { return }
+    for entry in entries {
+        let p = std.path.join(dir, entry.name)
+        match stat_opt(p) {
+            .Some(st) => match st.kind {
+                .Symlink => out.push(p.clone()),
+                .Dir => collect_gc_links(p, depth + 1, mut out),
+                _ => (),
+            },
+            .None => (),
+        }
+    }
+}
+
+/// Walks `/nix/var/nix/gcroots` read-only and resolves each root symlink.
+pub fn fetch_gc_roots() -> Vec<nixgen.model.GcRoot> needs { std.sys.Fs } {
+    let links = Vec.new<str>()
+    collect_gc_links("/nix/var/nix/gcroots", 0u64, mut links)
+    let roots = Vec.with_capacity<nixgen.model.GcRoot>(links.len())
+    for link in links {
+        let root_path = read_link_opt(link) ?? link.clone()
+        let resolved = resolve_opt(link)
+        roots.push(nixgen.model.make_gc_root(link, root_path, resolved))
+    }
+    nixgen.model.sort_gc_roots(mut roots)
+    roots
 }
 
 pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
@@ -293,5 +347,16 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
 
     fn diff_closures(from_path: str, to_path: str) -> str fails { NixError } {
         fetch_diff_closures(from_path, to_path)?
+    }
+
+    fn gc_roots() -> Vec<nixgen.model.GcRoot> fails { NixError } {
+        let .Some(_entries) = list_opt("/nix/var/nix/gcroots") else {
+            fail NixError { message: "Cannot read GC roots at /nix/var/nix/gcroots" }
+        }
+        fetch_gc_roots()
+    }
+
+    fn why_depends(root_path: str, dependency: str) -> str fails { NixError } {
+        fetch_why_depends(root_path, dependency)?
     }
 }

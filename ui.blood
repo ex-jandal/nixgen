@@ -7,12 +7,50 @@ pub enum Msg {
     SizeFailed { store_path: str, message: str }
     CompareLoaded { id: u64, text: str }
     CompareFailed { id: u64, message: str }
+    WhyLoaded { id: u64, text: str }
+    WhyFailed { id: u64, message: str }
 }
 
 @derive(Copy, Eq, Show)
 pub enum View {
     List
     Compare
+    Roots
+    Why
+}
+
+@derive(Eq, Show)
+pub struct WhyRequest {
+    pub id: u64
+    pub root_path: str
+    pub dependency: str
+}
+
+@derive(Eq, Show)
+pub struct WhyView {
+    pub id: u64
+    pub back: View
+    pub root_path: str
+    pub dependency: str
+    pub label: str
+    pub loading: bool
+    pub error: str
+    pub lines: Vec<str>
+    pub scroll: u64
+}
+
+pub fn WhyView.new() -> WhyView {
+    WhyView {
+        id: 0u64
+        back: .List
+        root_path: ""
+        dependency: ""
+        label: ""
+        loading: false
+        error: ""
+        lines: Vec.new<str>()
+        scroll: 0u64
+    }
 }
 
 @derive(Eq, Show)
@@ -83,6 +121,16 @@ pub struct State {
     pub compare: CompareView
     pub compare_seq: u64
     pub compare_outbox: Vec<CompareRequest>
+    pub roots: Vec<nixgen.model.GcRoot>
+    pub roots_selected: u64
+    pub roots_scroll: u64
+    pub roots_error: str
+    pub prompt_root: str
+    pub prompt_label: str
+    pub input: str
+    pub why: WhyView
+    pub why_seq: u64
+    pub why_outbox: Vec<WhyRequest>
 }
 
 pub fn State.new() -> State {
@@ -107,6 +155,16 @@ pub fn State.new() -> State {
         compare: CompareView.new()
         compare_seq: 0u64
         compare_outbox: Vec.new<CompareRequest>()
+        roots: Vec.new<nixgen.model.GcRoot>()
+        roots_selected: 0u64
+        roots_scroll: 0u64
+        roots_error: ""
+        prompt_root: ""
+        prompt_label: ""
+        input: ""
+        why: WhyView.new()
+        why_seq: 0u64
+        why_outbox: Vec.new<WhyRequest>()
     }
 }
 
@@ -141,6 +199,190 @@ pub fn take_requests(mut s: State) -> Vec<str> {
 /// Takes queued closure-diff requests for the background compare worker.
 pub fn take_compare_requests(mut s: State) -> Vec<CompareRequest> {
     std.mem.take(mut s.compare_outbox)
+}
+
+/// Takes queued why-depends requests for the background why worker.
+pub fn take_why_requests(mut s: State) -> Vec<WhyRequest> {
+    std.mem.take(mut s.why_outbox)
+}
+
+priv fn load_roots() -> (Vec<nixgen.model.GcRoot>, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let roots = nixgen.nix.NixBackend.gc_roots()?
+        (roots, "")
+    } catch {
+        nixgen.nix.NixError { message } => (Vec.new<nixgen.model.GcRoot>(), message),
+    }
+}
+
+priv fn open_roots(mut s: State) needs { nixgen.nix.NixBackend } {
+    let (roots, err) = load_roots()
+    s.roots = roots
+    s.roots_error = err
+    s.roots_selected = 0
+    s.roots_scroll = 0
+    s.view = .Roots
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn reload_roots(mut s: State) needs { nixgen.nix.NixBackend } {
+    let (roots, err) = load_roots()
+    s.roots = roots
+    s.roots_error = err
+    s.roots_selected = 0
+    s.roots_scroll = 0
+    s.status = "Reloaded GC roots"
+}
+
+priv fn start_prompt(mut s: State, root_path: str, label: str) {
+    s.prompt_root = root_path.clone()
+    s.prompt_label = label.clone()
+    s.input = ""
+    s.mode = .Insert
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn prompt_selected_generation(mut s: State) {
+    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
+    if s.selected >= gens.len() {
+        s.status = "Select a generation first"
+        return
+    }
+    let g = gens[s.selected]
+    let label = "${s.tab.label()} #${g.number}"
+    start_prompt(mut s, g.store_path, label)
+}
+
+priv fn prompt_selected_root(mut s: State) {
+    if s.roots_selected >= s.roots.len() { return }
+    let r = s.roots[s.roots_selected]
+    if r.dangling || r.resolved_path.len() == 0 {
+        s.status = "Selected GC root is dangling"
+        return
+    }
+    let label = "${r.kind.label()} ${nixgen.model.basename(r.root_path)}"
+    start_prompt(mut s, r.resolved_path, label)
+}
+
+priv fn cancel_prompt(mut s: State) {
+    s.mode = .Normal
+    s.input = ""
+    s.prompt_root = ""
+    s.prompt_label = ""
+    s.status = ""
+}
+
+priv fn submit_prompt(mut s: State) {
+    let dep = s.input.trim().clone()
+    if dep.len() == 0 {
+        s.status = "Enter a store path or package"
+        return
+    }
+    let back = s.view
+    s.why_seq = s.why_seq + 1
+    let id = s.why_seq
+    let root_path = s.prompt_root.clone()
+    let label = s.prompt_label.clone()
+    s.why = WhyView {
+        id
+        back
+        root_path: root_path.clone()
+        dependency: dep.clone()
+        label
+        loading: true
+        error: ""
+        lines: Vec.new<str>()
+        scroll: 0u64
+    }
+    s.why_outbox.push(WhyRequest { id, root_path, dependency: dep })
+    s.input = ""
+    s.prompt_root = ""
+    s.prompt_label = ""
+    s.mode = .Normal
+    s.view = .Why
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn retry_why(mut s: State) {
+    if s.why.root_path.len() == 0 || s.why.dependency.len() == 0 { return }
+    s.why_seq = s.why_seq + 1
+    let id = s.why_seq
+    s.why.id = id
+    s.why.loading = true
+    s.why.error = ""
+    s.why.lines.clear()
+    s.why.scroll = 0
+    s.why_outbox.push(WhyRequest {
+        id
+        root_path: s.why.root_path.clone()
+        dependency: s.why.dependency.clone()
+    })
+}
+
+priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if code == terminal.KEY_ESCAPE || code == 3u32 {
+        cancel_prompt(mut s)
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER {
+        submit_prompt(mut s)
+        return .Redraw
+    }
+    if code == 21u32 || (ctrl && code == K_U) {
+        s.input = ""
+        return .Redraw
+    }
+    if code == 127u32 || code == 8u32 {
+        if s.input.len() > 0 {
+            let cut = std.text.char_start_before(s.input, s.input.len())
+            let next = s.input[..cut].clone()
+            s.input = next
+        }
+        return .Redraw
+    }
+    if ctrl { return .None }
+    if code >= 32u32 && code <= 0x10FFFFu32 {
+        std.text.push_scalar(mut s.input, code)
+        return .Redraw
+    }
+    .None
+}
+
+priv fn roots_len(s: State) -> u64 {
+    s.roots.len()
+}
+
+priv fn move_roots_down(mut s: State, amount: u64) {
+    let n = roots_len(s)
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.roots_selected + amount }
+    if next > max { s.roots_selected = max } else { s.roots_selected = next }
+}
+
+priv fn move_roots_up(mut s: State, amount: u64) {
+    if s.roots_selected <= amount { s.roots_selected = 0 } else { s.roots_selected = s.roots_selected - amount }
+}
+
+priv fn scroll_why_down(mut s: State, amount: u64) {
+    let vh = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let n = s.why.lines.len()
+    let max = if n <= vh { 0 } else { n - vh }
+    let next = s.why.scroll + amount
+    if next > max { s.why.scroll = max } else { s.why.scroll = next }
+}
+
+priv fn scroll_why_up(mut s: State, amount: u64) {
+    if s.why.scroll <= amount {
+        s.why.scroll = 0
+    } else {
+        s.why.scroll = s.why.scroll - amount
+    }
 }
 
 priv fn find_index_by_number(gens: [nixgen.model.Generation], number: u64) -> Option<u64> {
@@ -428,6 +670,8 @@ const K_ONE: u32 = '1'
 const K_TWO: u32 = '2'
 const K_C: u32 = 'c'
 const K_SPACE: u32 = ' '
+const K_W: u32 = 'w'
+const K_SHIFT_R: u32 = 'R'
 
 priv fn handle_compare_key(mut s: State, code: u32) -> tui.Action {
     if s.pending_g && code != K_G {
@@ -469,12 +713,112 @@ priv fn handle_compare_key(mut s: State, code: u32) -> tui.Action {
     .None
 }
 
+priv fn handle_roots_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.pending_g && code != K_G {
+        s.pending_g = false
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.roots_selected = 0
+            s.roots_scroll = 0
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_LEFT {
+        s.view = .List
+        s.pending_g = false
+        s.status = ""
+        return .Redraw
+    }
+    if code == K_R {
+        reload_roots(mut s)
+        return .Redraw
+    }
+    if code == K_W {
+        prompt_selected_root(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_roots_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_roots_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = roots_len(s)
+        if n > 0 { s.roots_selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.roots_selected = 0
+        s.roots_scroll = 0
+        return .Redraw
+    }
+    .None
+}
+
+priv fn handle_why_key(mut s: State, code: u32) -> tui.Action {
+    if s.pending_g && code != K_G {
+        s.pending_g = false
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.why.scroll = 0
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE || code == K_C {
+        s.view = s.why.back
+        s.pending_g = false
+        s.status = ""
+        return .Redraw
+    }
+    if code == K_R {
+        retry_why(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        scroll_why_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        scroll_why_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let vh = if s.rows > 8 { s.rows - 8 } else { 1 }
+        let n = s.why.lines.len()
+        s.why.scroll = if n <= vh { 0 } else { n - vh }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.why.scroll = 0
+        return .Redraw
+    }
+    .None
+}
+
 pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.mode is .Insert {
+        return handle_insert_key(mut s, code, mods)
+    }
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     if code == K_CTRL_D || (ctrl && code == K_D) {
         s.pending_g = false
         if s.view is .Compare {
             scroll_compare_down(mut s, half_page(s))
+        } else if s.view is .Roots {
+            move_roots_down(mut s, half_page(s))
+        } else if s.view is .Why {
+            scroll_why_down(mut s, half_page(s))
         } else {
             move_down(mut s, half_page(s))
         }
@@ -484,6 +828,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         s.pending_g = false
         if s.view is .Compare {
             scroll_compare_up(mut s, half_page(s))
+        } else if s.view is .Roots {
+            move_roots_up(mut s, half_page(s))
+        } else if s.view is .Why {
+            scroll_why_up(mut s, half_page(s))
         } else {
             move_up(mut s, half_page(s))
         }
@@ -495,6 +843,12 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     if code == K_Q { return .Quit }
     if s.view is .Compare {
         return handle_compare_key(mut s, code)
+    }
+    if s.view is .Roots {
+        return handle_roots_key(mut s, code)
+    }
+    if s.view is .Why {
+        return handle_why_key(mut s, code)
     }
     if s.pending_g && code != K_G {
         s.pending_g = false
@@ -560,6 +914,14 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         open_compare(mut s)
         return .Redraw
     }
+    if code == K_SHIFT_R {
+        open_roots(mut s)
+        return .Redraw
+    }
+    if code == K_W {
+        prompt_selected_generation(mut s)
+        return .Redraw
+    }
     .None
 }
 
@@ -600,6 +962,22 @@ pub fn update(mut s: State, move msg: Msg) -> tui.Action needs { nixgen.nix.NixB
                 s.compare.loading = false
                 s.compare.error = message
                 s.compare.lines.clear()
+            }
+            .Redraw
+        },
+        .WhyLoaded { id, text } => {
+            if id == s.why.id {
+                s.why.loading = false
+                s.why.error = ""
+                s.why.lines = nixgen.model.parse_why_output(text)
+            }
+            .Redraw
+        },
+        .WhyFailed { id, message } => {
+            if id == s.why.id {
+                s.why.loading = false
+                s.why.error = message
+                s.why.lines.clear()
             }
             .Redraw
         },
@@ -667,10 +1045,211 @@ pub fn compare_worker(
     }
 }
 
+/// Background worker: runs `nix why-depends` off the UI thread and wakes the UI.
+pub fn why_worker(
+    req_ch: std.sync.Channel<WhyRequest>,
+    out: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+) needs { std.sys.Process, terminal.TermWakeSys } {
+    loop {
+        let req = try { std.sync.Channel.recv(req_ch)? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        let msg: Msg = try {
+            let text = nixgen.nix.fetch_why_depends(req.root_path, req.dependency)?
+            Msg.WhyLoaded { id: req.id, text }
+        } catch {
+            nixgen.nix.NixError { message } => Msg.WhyFailed { id: req.id, message },
+        }
+        if !send_msg(out, waker, move msg) { break }
+    }
+}
+
 priv fn size_label(s: State, path: str) -> str {
     match nixgen.model.SizeCache.get(s.cache, path) {
         .Some(bytes) => nixgen.model.format_size(bytes),
         .None => if nixgen.model.has_path(s.pending_sizes.view_of(), path) { "…" } else { "--" },
+    }
+}
+
+priv fn draw_titlebar(mut v: tui.View<Msg>, th: tui.Theme, hint: str) {
+    v.row_keyed("titlebar", width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1)) { v =>
+        v.text(" nixgen ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+        v.text("Nix generation explorer", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+        v.spacer(.Fill, .fixed(1))
+        v.text(hint, foreground: th.faint.foreground, dim: true)
+    }
+}
+
+priv fn draw_prompt(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
+    v.row_keyed("why-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
+        v.text(" why-depends ${s.prompt_label} → ", foreground: th.accent.foreground, bold: true)
+        v.text(s.input, foreground: th.text.foreground)
+        v.text("▏", foreground: th.accent.foreground)
+        v.spacer(.Fill, .fixed(1))
+        v.text("Enter run  Esc cancel", foreground: th.faint.foreground, dim: true)
+    }
+}
+
+priv fn draw_roots(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let prompt_h: u64 = if s.mode is .Insert { 1 } else { 0 }
+    let used = 6 + prompt_h
+    let list_h = if s.rows > used { s.rows - used } else { 1 }
+    let n = s.roots.len()
+    if n == 0 {
+        s.roots_selected = 0
+        s.roots_scroll = 0
+    } else {
+        if s.roots_selected >= n { s.roots_selected = n - 1 }
+        if n <= list_h {
+            s.roots_scroll = 0
+        } else {
+            if s.roots_scroll > n - list_h { s.roots_scroll = n - list_h }
+            if s.roots_selected < s.roots_scroll { s.roots_scroll = s.roots_selected }
+            if s.roots_selected >= s.roots_scroll + list_h { s.roots_scroll = s.roots_selected - list_h + 1 }
+        }
+    }
+    let mode_label = match s.mode {
+        .Normal => " NORMAL ",
+        .Insert => " INSERT ",
+    }
+    let pos = if n == 0 { "0/0" } else { "${s.roots_selected + 1}/${n}" }
+    let state_label = if s.roots_error.len() > 0 { "error" } else if n == 0 { "empty" } else { "${n} roots" }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · w why · r reload · Esc back")
+        v.col_keyed("roots-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("roots-columns", width: .Fill, height: .fixed(1), gap: 1, background: th.sunken) { v =>
+                v.text("", width: .fixed(1))
+                v.text("KIND", width: .fixed(9), foreground: th.title.foreground, bold: true)
+                v.text("ROOT", width: .fixed(40), foreground: th.title.foreground, bold: true)
+                v.text("TARGET STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
+            }
+            v.divider(foreground: th.border, border: .Single)
+            if s.roots_error.len() > 0 {
+                v.text(" ${s.roots_error}", foreground: th.danger.foreground, wrap: true)
+                v.text(" Press r to reload, Esc to go back.", foreground: th.quiet.foreground, dim: true)
+            } else if n == 0 {
+                v.text(" No GC roots found under /nix/var/nix/gcroots.", foreground: th.quiet.foreground)
+                v.text(" Press r to reload, Esc to go back.", foreground: th.faint.foreground, dim: true)
+            } else {
+                v.scroll("roots-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.roots_scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..n {
+                        let r = s.roots[i]
+                        let is_sel = i == s.roots_selected
+                        let row_bg = if is_sel { th.selected } else { th.base }
+                        let cursor = if is_sel { ">" } else { " " }
+                        let kind_fg = match r.kind {
+                            .System => th.accent.foreground
+                            .Home => th.ok.foreground
+                            .Profile => th.link.foreground
+                            .Devenv => th.warn.foreground
+                            .Other => th.faint.foreground
+                        }
+                        let target = if r.dangling { "dangling" } else { r.resolved_path }
+                        let target_fg = if r.dangling { th.danger.foreground } else if is_sel { th.text.foreground } else { th.quiet.foreground }
+                        let root_fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
+                        v.row_keyed("gcroot-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(r.kind.label(), width: .fixed(9), foreground: kind_fg, bold: is_sel)
+                            v.text(r.root_path, width: .fixed(40), foreground: root_fg)
+                            v.text(target, width: .Fill, foreground: target_fg)
+                        }
+                    }
+                }
+            }
+        }
+        if s.mode is .Insert {
+            draw_prompt(mut v, s, th)
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(mode_label, tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" GC ROOTS ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground, width: .Fill)
+            } else {
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.text("${state_label}  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+priv fn draw_why(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let vh = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let n = s.why.lines.len()
+    if n <= vh {
+        s.why.scroll = 0
+    } else {
+        let max = n - vh
+        if s.why.scroll > max { s.why.scroll = max }
+    }
+    let pos = if n == 0 {
+        "0/0"
+    } else {
+        let top = if s.why.scroll >= n { n - 1 } else { s.why.scroll }
+        "${top + 1}/${n}"
+    }
+    let state_label = if s.why.loading {
+        "checking"
+    } else if s.why.error.len() > 0 {
+        "failed"
+    } else {
+        "${n} lines"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · Esc back · j/k scroll · r retry")
+        v.col_keyed("why-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("why-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Why depends", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(s.why.label, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.row_keyed("why-root", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("ROOT", width: .fixed(6), foreground: th.faint.foreground, bold: true)
+                v.text(s.why.root_path, width: .Fill, foreground: th.quiet.foreground)
+            }
+            v.row_keyed("why-dep", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("DEP", width: .fixed(6), foreground: th.faint.foreground, bold: true)
+                v.text(s.why.dependency, width: .Fill, foreground: th.quiet.foreground)
+            }
+            v.divider(foreground: th.border, border: .Single)
+            if s.why.error.len() > 0 {
+                v.text(" ${s.why.error}", foreground: th.danger.foreground, wrap: true)
+                v.text(" Press r to retry, Esc to go back.", foreground: th.quiet.foreground, dim: true)
+            } else if s.why.loading {
+                v.text(" Checking dependency path…", foreground: th.quiet.foreground)
+            } else if n == 0 {
+                v.text(" No output.", foreground: th.quiet.foreground)
+            } else {
+                v.scroll("why-lines", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.why.scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..n {
+                        let line = s.why.lines[i]
+                        let fg = if line.contains("does not depend") {
+                            th.warn.foreground
+                        } else if i == 0 {
+                            th.accent.foreground
+                        } else {
+                            th.text.foreground
+                        }
+                        v.row_keyed("why-line-${i}", width: .Fill, height: .fixed(1)) { v =>
+                            v.text(line, width: .Fill, foreground: fg)
+                        }
+                    }
+                }
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" WHY ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.why.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            v.spacer(.Fill, .fixed(1))
+            v.text("${state_label}  ${pos} ", foreground: th.quiet.foreground)
+        }
     }
 }
 
@@ -710,19 +1289,13 @@ priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
         "${n_lines} changes"
     }
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
-        v.row_keyed("titlebar", width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1)) { v =>
-            v.text(" nixgen ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
-            v.text("Nix generation explorer", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
-            v.spacer(.Fill, .fixed(1))
-            v.text("read-only", foreground: th.faint.foreground, dim: true)
-        }
+        draw_titlebar(mut v, th, "read-only · Esc/c back · j/k scroll · r retry")
         v.col_keyed("compare-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
             v.row_keyed("compare-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text("Compare", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
                 v.text("${s.compare.kind.label()}", foreground: th.accent.foreground, bold: true)
                 v.text("#${s.compare.from_number} → #${s.compare.to_number}", foreground: th.text.foreground, bold: true)
                 v.spacer(.Fill, .fixed(1))
-                v.text("Esc/c back  j/k scroll  r retry  q quit", foreground: th.faint.foreground, dim: true)
             }
             v.row_keyed("compare-from", width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text("FROM", width: .fixed(6), foreground: th.faint.foreground, bold: true)
@@ -789,15 +1362,24 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         draw_compare(mut s, mut v)
         return
     }
+    if s.view is .Roots {
+        draw_roots(mut s, mut v)
+        return
+    }
+    if s.view is .Why {
+        draw_why(mut s, mut v)
+        return
+    }
     let th = v.theme()
     let count = active_len(s)
     let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
+    let prompt_h: u64 = if s.mode is .Insert { 1 } else { 0 }
     if count == 0 {
         s.selected = 0
         s.scroll_top = 0
     } else {
         if s.selected >= count { s.selected = count - 1 }
-        let used = 9 + banner_h
+        let used = 9 + banner_h + prompt_h
         let list_h = if total_rows > used { total_rows - used } else { 1 }
         if s.selected < s.scroll_top { s.scroll_top = s.selected }
         if s.selected >= s.scroll_top + list_h { s.scroll_top = s.selected - list_h + 1 }
@@ -810,12 +1392,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        v.row_keyed("titlebar", width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1)) { v =>
-            v.text(" nixgen ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
-            v.text("Nix generation explorer", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
-            v.spacer(.Fill, .fixed(1))
-            v.text("read-only", foreground: th.faint.foreground, dim: true)
-        }
+        draw_titlebar(mut v, th, "read-only · c compare · R roots · Space mark")
 
         // System / Home tab strip
         let tabs = Vec.with_capacity<tui.kit.TabItem>(2)
@@ -883,6 +1460,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             }
         }
 
+        if s.mode is .Insert {
+            draw_prompt(mut v, s, th)
+        }
+
         // Doom Emacs-like modeline
         let mode_label = match s.mode {
             .Normal => " NORMAL ",
@@ -899,7 +1480,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             if s.status.len() > 0 {
                 v.text(" ${s.status} ", foreground: th.quiet.foreground, width: .Fill)
             } else {
-                v.text(" c compare  Space mark ", foreground: th.faint.foreground, width: .Fill)
+                v.spacer(.Fill, .fixed(1))
             }
             v.text(right, foreground: th.quiet.foreground)
         }

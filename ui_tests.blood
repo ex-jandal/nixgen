@@ -338,3 +338,183 @@ test "compare requires at least two generations" {
         assert st.status == "Need at least two generations to compare"
     }
 }
+
+priv fn sample_roots() -> Vec<nixgen.model.GcRoot> {
+    let roots = Vec.new<nixgen.model.GcRoot>()
+    roots.push(nixgen.model.make_gc_root(
+        "/nix/var/nix/gcroots/auto/a",
+        "/nix/var/nix/profiles/system-603-link",
+        .Some("/nix/store/0gsys-nixos-system"),
+    ))
+    roots.push(nixgen.model.make_gc_root(
+        "/nix/var/nix/gcroots/auto/b",
+        "/home/u/.local/state/home-manager/gcroots/current-home",
+        .Some("/nix/store/abc-home-manager-generation"),
+    ))
+    roots.push(nixgen.model.make_gc_root(
+        "/nix/var/nix/gcroots/auto/c",
+        "/home/u/.devenv/bash-bash",
+        .None,
+    ))
+    roots
+}
+
+test "roots view renders kinds, targets and dangling roots" {
+    let st = State.new()
+    st.roots = sample_roots()
+    st.view = .Roots
+    let app = tui.TestApp.new<Msg>(110, 20)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("KIND")
+    assert app.contains("System")
+    assert app.contains("system-603-link")
+    assert app.contains("/nix/store/0gsys-nixos-system")
+    assert app.contains("Home")
+    assert app.contains("dangling")
+    assert app.contains("GC ROOTS")
+    assert app.contains("3 roots")
+}
+
+test "roots view navigates and escape returns to list" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.roots = sample_roots()
+        st.view = .Roots
+        let j: u32 = 'j'
+        let k: u32 = 'k'
+        let g: u32 = 'g'
+        let big_g: u32 = 'G'
+        let _ = handle_key(mut st, j, 0)
+        assert st.roots_selected == 1u64
+        let _ = handle_key(mut st, k, 0)
+        assert st.roots_selected == 0u64
+        let _ = handle_key(mut st, big_g, 0)
+        assert st.roots_selected == 2u64
+        let _ = handle_key(mut st, g, 0)
+        let _ = handle_key(mut st, g, 0)
+        assert st.roots_selected == 0u64
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.view is .List
+    }
+}
+
+test "why-depends prompt accepts editing, submits request and cancels" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.mode is .Insert
+        assert st.prompt_root == "/nix/store/hash603-nixos-system"
+        assert st.prompt_label == "System #603"
+        let app = tui.TestApp.new<Msg>(100, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("why-depends System #603")
+        assert app.contains("Enter run")
+        let _ = handle_key(mut st, 'd', 0)
+        let _ = handle_key(mut st, 'e', 0)
+        let _ = handle_key(mut st, 'p', 0)
+        let _ = handle_key(mut st, terminal.KEY_BACKSPACE, 0)
+        assert st.input == "de"
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.mode is .Normal
+        assert st.input == ""
+        assert st.view is .List
+        let _ = handle_key(mut st, w, 0)
+        let _ = handle_key(mut st, 'x', 0)
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        assert st.mode is .Normal
+        assert st.view is .Why
+        assert st.why.loading
+        assert st.why.root_path == "/nix/store/hash603-nixos-system"
+        assert st.why.dependency == "x"
+        assert st.why.back is .List
+        let reqs = take_why_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].root_path == "/nix/store/hash603-nixos-system"
+        assert reqs[0].dependency == "x"
+    }
+}
+
+test "why-depends from roots returns to roots and renders tree, failures and retry" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.roots = sample_roots()
+        st.view = .Roots
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.mode is .Insert
+        assert st.prompt_root == "/nix/store/0gsys-nixos-system"
+        let _ = handle_key(mut st, 'd', 0)
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        assert st.view is .Why
+        assert st.why.back is .Roots
+        let _ = take_why_requests(mut st)
+        let id = st.why.id
+        let text = "/nix/store/0gsys-nixos-system\n└───/nix/store/dep\x1b[0m\n"
+        let _ = update(mut st, Msg.WhyLoaded { id, text })
+        assert !st.why.loading
+        assert st.why.lines.len() == 2
+        assert st.why.lines[1] == "└───/nix/store/dep"
+        let app = tui.TestApp.new<Msg>(100, 20)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Why depends")
+        assert app.contains("└───/nix/store/dep")
+        assert app.contains("2 lines")
+        let _ = update(mut st, Msg.WhyFailed { id, message: "error: path does not exist" })
+        assert !st.why.loading && st.why.error.len() > 0 && st.why.lines.len() == 0
+        let app2 = tui.TestApp.new<Msg>(100, 20)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("error: path does not exist")
+        assert app2.contains("Press r to retry")
+        let r: u32 = 'r'
+        let _ = handle_key(mut st, r, 0)
+        assert st.why.loading
+        assert st.why.id > id
+        assert take_why_requests(mut st).len() == 1
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.view is .Roots
+    }
+}
+
+test "dangling root refuses why-depends prompt" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.roots = sample_roots()
+        st.roots_selected = 2u64
+        st.view = .Roots
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.mode is .Normal
+        assert st.status == "Selected GC root is dangling"
+    }
+}
+
+test "why view scroll keys clamp" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        st.rows = 24u64
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        let _ = handle_key(mut st, 'x', 0)
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        let id = st.why.id
+        let text = ""
+        for i in 0..30 {
+            text.push("line-${i}\n")
+        }
+        let _ = update(mut st, Msg.WhyLoaded { id, text })
+        let j: u32 = 'j'
+        let k: u32 = 'k'
+        let big_g: u32 = 'G'
+        let _ = handle_key(mut st, j, 0)
+        assert st.why.scroll == 1u64
+        let _ = handle_key(mut st, big_g, 0)
+        assert st.why.scroll == 14u64
+        let _ = handle_key(mut st, k, 0)
+        assert st.why.scroll == 13u64
+        let _ = handle_key(mut st, 'u', terminal.MOD_CTRL)
+        assert st.why.scroll == 1u64
+        let _ = handle_key(mut st, terminal.KEY_HOME, 0)
+        assert st.why.scroll == 0u64
+    }
+}

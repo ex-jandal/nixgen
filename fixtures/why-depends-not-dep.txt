@@ -1,0 +1,1 @@
+'/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305' does not depend on '/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2'

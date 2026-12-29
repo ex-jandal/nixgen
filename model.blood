@@ -317,3 +317,106 @@ pub fn format_size_delta(from: u64, to: u64) -> str {
     if to == from { return "0 B" }
     if to > from { "+${format_size(to - from)}" } else { "-${format_size(from - to)}" }
 }
+
+/// Category of a GC root link, used for labels and grouping.
+@derive(Copy, Eq, Show)
+pub enum RootKind {
+    System
+    Home
+    Profile
+    Devenv
+    Other
+}
+
+pub fn RootKind.label(k: RootKind) -> str {
+    match k {
+        .System => "System"
+        .Home => "Home"
+        .Profile => "Profile"
+        .Devenv => "Devenv"
+        .Other => "Other"
+    }
+}
+
+priv fn RootKind.order(k: RootKind) -> u64 {
+    match k {
+        .System => 0u64
+        .Home => 1u64
+        .Profile => 2u64
+        .Devenv => 3u64
+        .Other => 4u64
+    }
+}
+
+/// One GC root entry discovered from the read-only GC-roots tree.
+@derive(Eq, Show)
+pub struct GcRoot {
+    pub kind: RootKind
+    pub link_path: str
+    pub root_path: str
+    pub resolved_path: str
+    pub dangling: bool
+}
+
+pub fn classify_gc_root(root_path: str, resolved_path: str) -> RootKind {
+    if root_path.contains("/nix/var/nix/profiles/system")
+        || root_path == "/run/current-system"
+        || root_path == "/run/booted-system"
+        || resolved_path.contains("-nixos-system-") {
+        return .System
+    }
+    if root_path.contains("home-manager") || resolved_path.contains("-home-manager-generation") {
+        return .Home
+    }
+    if root_path.contains("/.devenv/") {
+        return .Devenv
+    }
+    if root_path.contains("/nix/var/nix/profiles/")
+        || root_path.contains("/.local/state/nix/profiles/")
+        || resolved_path.contains("-user-environment") {
+        return .Profile
+    }
+    .Other
+}
+
+pub fn make_gc_root(link_path: str, root_path: str, resolved: Option<str>) -> GcRoot {
+    match resolved {
+        .Some(path) => GcRoot {
+            kind: classify_gc_root(root_path, path)
+            link_path: link_path.clone()
+            root_path: root_path.clone()
+            resolved_path: path.clone()
+            dangling: false
+        },
+        .None => GcRoot {
+            kind: classify_gc_root(root_path, root_path)
+            link_path: link_path.clone()
+            root_path: root_path.clone()
+            resolved_path: ""
+            dangling: true
+        },
+    }
+}
+
+/// Sorts roots by kind priority, then by root path.
+pub fn sort_gc_roots(mut roots: Vec<GcRoot>) {
+    roots.sort_by { a, b =>
+        let ka = a.kind.order()
+        let kb = b.kind.order()
+        if ka != kb {
+            ka.cmp(kb)
+        } else {
+            a.root_path.cmp(b.root_path)
+        }
+    }
+}
+
+/// Splits `nix why-depends` output into clean lines, preserving tree indentation.
+pub fn parse_why_output(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for raw in text.lines() {
+        let clean = strip_ansi(raw)
+        if clean.trim().len() > 0 { out.push(clean.clone()) }
+    }
+    out
+}
