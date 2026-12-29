@@ -1,5 +1,5 @@
 {
-  description = "nixgen — Nix generation explorer and safe cleanup TUI";
+  description = "nixgen — native GUI and terminal UI for exploring Nix generations and safe cleanup";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -22,6 +22,8 @@
         version = "0.1.0";
         src = ./.;
         doLint = true;
+        extraTestFlags = ["nix_generation_explorer"];
+        buildInputs = [blood-nix.packages.${system}.blood-ui];
       };
     });
 
@@ -30,7 +32,10 @@
     });
 
     devShells = forAllSystems (system: {
-      default = blood-nix.lib.${system}.mkDevShell {src = ./.;};
+      default = blood-nix.lib.${system}.mkDevShell {
+        src = ./.;
+        buildInputs = [blood-nix.packages.${system}.blood-ui];
+      };
     });
 
     homeManagerModules.default = {config, lib, pkgs, ...}: let
@@ -38,7 +43,7 @@
       toml = pkgs.formats.toml {};
     in {
       options.programs.nixgen = {
-        enable = lib.mkEnableOption "nixgen, a Nix generation explorer and safe cleanup TUI";
+        enable = lib.mkEnableOption "nixgen, a Nix generation explorer and safe cleanup GUI/TUI";
         package = lib.mkOption {
           type = lib.types.package;
           default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;

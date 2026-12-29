@@ -1,0 +1,1065 @@
+namespace nixgen.gui
+
+@derive(Copy, Eq, Show)
+pub enum GuiTab {
+    System
+    Home
+    Devenv
+    Links
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Main
+    Detail
+    Confirm
+    WhyPrompt
+}
+
+pub fn GuiTab.label(t: GuiTab) -> str {
+    match t {
+        .System => "System"
+        .Home => "Home"
+        .Devenv => "Devenv"
+        .Links => "Links"
+    }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    SelectTab(GuiTab)
+    SelectRow(u64)
+    SelectLink(u64)
+    SelectDetail(u64)
+    SearchChanged(str)
+    ClearSearch
+    Reload
+    LoadSizes
+    ToggleMark
+    Compare
+    Overview
+    WhyDepends
+    WhyInputChanged(str)
+    WhySubmit
+    WhyCancel
+    GcRoots
+    Reclaim
+    DeleteSelected
+    DeleteAllOld
+    CollectGarbage
+    Optimise
+    ConfirmChanged(str)
+    ConfirmSubmit
+    CancelModal
+    CloseDetail
+    BackToMain
+    InspectUnit
+    Help
+    Quit
+}
+
+@derive(Eq, Show)
+pub struct DetailRow {
+    pub text: str
+    pub path: str
+    pub service: str
+    pub heading: bool
+}
+
+pub fn DetailRow.new(move text: str) -> DetailRow {
+    DetailRow { text, path: "", service: "", heading: false }
+}
+
+@derive(Eq, Show)
+pub struct DetailView {
+    pub title: str
+    pub rows: Vec<DetailRow>
+    pub selected: u64
+    pub root_store: str
+    pub enable_unit: bool
+    pub error: str
+}
+
+pub fn DetailView.new() -> DetailView {
+    DetailView {
+        title: ""
+        rows: Vec.new<DetailRow>()
+        selected: 0u64
+        root_store: ""
+        enable_unit: false
+        error: ""
+    }
+}
+
+@derive(Eq, Show)
+pub struct ConfirmState {
+    pub title: str
+    pub word: str
+    pub rows: Vec<str>
+    pub commands: Vec<Vec<str>>
+    pub reload_after: bool
+    pub input: str
+    pub error: str
+}
+
+pub fn ConfirmState.new() -> ConfirmState {
+    ConfirmState {
+        title: ""
+        word: ""
+        rows: Vec.new<str>()
+        commands: Vec.new<Vec<str>>()
+        reload_after: false
+        input: ""
+        error: ""
+    }
+}
+
+pub struct State {
+    pub tab: GuiTab = .System
+    pub screen: Screen = .Main
+    pub system: Vec<nixgen.model.Generation> = Vec.new<nixgen.model.Generation>()
+    pub home: Vec<nixgen.model.Generation> = Vec.new<nixgen.model.Generation>()
+    pub devenv: Vec<nixgen.model.Generation> = Vec.new<nixgen.model.Generation>()
+    pub links: nixgen.model.LinksInfo = nixgen.model.LinksInfo.new()
+    pub roots: Vec<nixgen.model.GcRoot> = Vec.new<nixgen.model.GcRoot>()
+    pub cache: nixgen.model.SizeCache = nixgen.model.SizeCache.new()
+    pub search: str = ""
+    pub matches: Vec<u64> = Vec.new<u64>()
+    pub selected: u64 = 0u64
+    pub marked: Option<u64> = .None
+    pub link_selected: u64 = 0u64
+    pub status: str = ""
+    pub error: str = ""
+    pub detail: DetailView = DetailView.new()
+    pub confirm: ConfirmState = ConfirmState.new()
+    pub roots_error: str = ""
+    pub why_root: str = ""
+    pub why_label: str = ""
+    pub why_input: str = ""
+    pub why_error: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+pub fn State.tab_index(s: State) -> u64 {
+    match s.tab {
+        .System => 0u64
+        .Home => 1u64
+        .Devenv => 2u64
+        .Links => 3u64
+    }
+}
+
+priv fn tab_labels(s: State) -> Vec<str> {
+    let out = Vec.new<str>()
+    let sys_n = s.system.len()
+    let home_n = s.home.len()
+    let dev_n = s.devenv.len()
+    let link_n = s.links.entries.len()
+    out.push("System ${sys_n}")
+    out.push("Home ${home_n}")
+    out.push("Devenv ${dev_n}")
+    out.push("Links ${link_n}")
+    out
+}
+
+priv fn is_gen_tab(s: State) -> bool {
+    match s.tab {
+        .Links => false
+        _ => true
+    }
+}
+
+priv fn active_gens(s: State) -> Vec<nixgen.model.Generation> {
+    match s.tab {
+        .System => s.system.clone()
+        .Home => s.home.clone()
+        .Devenv => s.devenv.clone()
+        .Links => Vec.new<nixgen.model.Generation>()
+    }
+}
+
+priv fn active_len(s: State) -> u64 {
+    let gens = active_gens(s)
+    if s.search.len() == 0 { gens.len() } else { s.matches.len() }
+}
+
+priv fn active_index(s: State, i: u64) -> u64 {
+    if s.search.len() == 0 { i } else { s.matches[i] }
+}
+
+priv fn active_generation(s: State, i: u64) -> nixgen.model.Generation {
+    let gens = active_gens(s)
+    let idx = active_index(s, i)
+    gens[idx].clone()
+}
+
+priv fn update_matches(mut s: State) {
+    let gens = active_gens(s)
+    s.matches = nixgen.model.search_generations(s.search, gens.view_of())
+    if s.selected >= active_len(s) {
+        if active_len(s) == 0 { s.selected = 0 } else { s.selected = active_len(s) - 1 }
+    }
+}
+
+priv fn set_search(mut s: State, move value: str) {
+    s.search = value
+    update_matches(mut s)
+}
+
+priv fn reset_tab_selection(mut s: State) {
+    s.selected = 0
+    s.search = ""
+    s.matches = Vec.new<u64>()
+    s.marked = .None
+}
+
+priv fn marked_index(s: State) -> Option<u64> {
+    match s.marked {
+        .None => .None
+        .Some(n) => {
+            let len = active_len(s)
+            for i in 0..len {
+                let g = active_generation(s, i)
+                if g.number == n { return .Some(i) }
+            }
+            .None
+        }
+    }
+}
+
+priv fn reload_generations(mut s: State) needs { nixgen.nix.NixBackend } {
+    let cerr = try { let _ = nixgen.nix.NixBackend.config()?; "" } catch {
+        nixgen.nix.NixError { message } => message
+    }
+    if cerr.len() > 0 {
+        s.error = cerr
+        s.status = "Config error"
+        return
+    }
+    s.error = ""
+    let (sys, serr) = load_kind(.System)
+    let (home, herr) = load_kind(.Home)
+    let (dev, derr) = load_kind(.Devenv)
+    s.system = sys
+    s.home = home
+    s.devenv = dev
+    if serr.len() > 0 { s.status = "System error: ${serr}" }
+    else if herr.len() > 0 { s.status = "Home error: ${herr}" }
+    else if derr.len() > 0 { s.status = "Devenv error: ${derr}" }
+    else { s.status = "Reloaded generations" }
+    update_matches(mut s)
+}
+
+priv fn load_kind(kind: nixgen.model.Kind) -> (Vec<nixgen.model.Generation>, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let gens = nixgen.nix.NixBackend.generations(kind)?
+        (gens, "")
+    } catch {
+        nixgen.nix.NixError { message } => (Vec.new<nixgen.model.Generation>(), message)
+    }
+}
+
+priv fn load_links(mut s: State) needs { nixgen.nix.NixBackend } {
+    let info = try { nixgen.nix.NixBackend.links()? } catch {
+        nixgen.nix.NixError { message } => {
+            let x = nixgen.model.LinksInfo.new()
+            x.error = message
+            x
+        }
+    }
+    s.links = info
+}
+
+priv fn load_roots(mut s: State) needs { nixgen.nix.NixBackend } {
+    let res = try { nixgen.nix.NixBackend.gc_roots()? } catch {
+        nixgen.nix.NixError { message } => {
+            s.roots_error = message
+            s.roots = Vec.new<nixgen.model.GcRoot>()
+            return
+        }
+    }
+    s.roots = res
+    s.roots_error = ""
+}
+
+priv fn load_sizes(mut s: State) needs { nixgen.nix.NixBackend } {
+    let paths = Vec.new<str>()
+    for g in s.system {
+        if !has_path(paths.view_of(), g.store_path) { paths.push(g.store_path.clone()) }
+    }
+    for g in s.home {
+        if !has_path(paths.view_of(), g.store_path) { paths.push(g.store_path.clone()) }
+    }
+    for g in s.devenv {
+        if !has_path(paths.view_of(), g.store_path) { paths.push(g.store_path.clone()) }
+    }
+    let count: u64 = 0
+    for p in paths {
+        if nixgen.model.SizeCache.contains(s.cache, p) { continue }
+        let res = try { nixgen.nix.NixBackend.closure_size(p)? } catch {
+            nixgen.nix.NixError { message } => {
+                s.status = "Size error: ${message}"
+                continue
+            }
+        }
+        nixgen.model.SizeCache.insert(mut s.cache, p, res)
+        nixgen.model.apply_closure_size(mut s.system, p, res)
+        nixgen.model.apply_closure_size(mut s.home, p, res)
+        nixgen.model.apply_closure_size(mut s.devenv, p, res)
+        count = count + 1
+    }
+    s.status = "Loaded sizes for ${count} paths"
+}
+
+priv fn has_path(paths: [str], path: str) -> bool {
+    for p in paths { if p == path { return true } }
+    false
+}
+
+pub fn initial_state() -> State needs { nixgen.nix.NixBackend } {
+    let s = State.new()
+    let cerr = try { let _ = nixgen.nix.NixBackend.config()?; "" } catch {
+        nixgen.nix.NixError { message } => message
+    }
+    if cerr.len() > 0 {
+        s.error = cerr
+        s.status = "Config error"
+        return s
+    }
+    reload_generations(mut s)
+    load_links(mut s)
+    s
+}
+
+priv fn info_row_text(r: nixgen.ui.DevenvInfoRow) -> str {
+    match r.kind {
+        .Heading => r.c1.clone()
+        .Note => r.c1.clone()
+        _ => {
+            let out = r.c1.clone()
+            if r.c2.len() > 0 { out.push("  "); out.push(r.c2) }
+            if r.c3.len() > 0 { out.push("  "); out.push(r.c3) }
+            out
+        }
+    }
+}
+
+priv fn info_rows_to_detail(rows: Vec<nixgen.ui.DevenvInfoRow>, heading: bool) -> Vec<DetailRow> {
+    let out = Vec.new<DetailRow>()
+    for r in rows {
+        let dr = DetailRow.new(info_row_text(r))
+        dr.path = r.path.clone()
+        dr.heading = heading && r.kind is .Heading
+        if r.kind is .Service { dr.service = r.c1.clone() }
+        out.push(dr)
+    }
+    out
+}
+
+priv fn gen_flags(g: nixgen.model.Generation) -> str {
+    let out = ""
+    if g.current { out.push("[current] ") }
+    if g.booted { out.push("[booted] ") }
+    if g.closure_size is .Some(size) { out.push(nixgen.model.format_size(size)); out.push("  ") }
+    out
+}
+
+priv fn generation_row_text(g: nixgen.model.Generation, is_marked: bool) -> str {
+    let out = ""
+    if is_marked { out.push("[mark] ") }
+    match g.kind {
+        .Devenv => {
+            if g.project.len() > 0 { out.push(nixgen.model.basename(g.project)) }
+            else { out.push("#${g.number}") }
+        }
+        _ => out.push("#${g.number}"),
+    }
+    out.push("  ")
+    out.push(g.date)
+    out.push("  ")
+    out.push(gen_flags(g))
+    if g.store_path.len() > 0 { out.push("  "); out.push(nixgen.model.basename(g.store_path)) }
+    out
+}
+
+priv fn open_detail(mut s: State, move title: str, move rows: Vec<DetailRow>, move root_store: str, enable_unit: bool) {
+    s.detail = DetailView { title, rows, selected: 0u64, root_store, enable_unit, error: "" }
+    s.screen = .Detail
+}
+
+priv fn open_text_detail(mut s: State, move title: str, lines: Vec<str>) {
+    let rows = Vec.new<DetailRow>()
+    for line in lines { rows.push(DetailRow.new(line.clone())) }
+    open_detail(mut s, title, rows, "", false)
+}
+
+priv fn open_overview(mut s: State, kind: GuiTab) needs { nixgen.nix.NixBackend } {
+    if active_len(s) == 0 { s.status = "Select a generation first"; return }
+    let g = active_generation(s, s.selected)
+    match kind {
+        .System => {
+            let (overview, err) = try {
+                (nixgen.nix.NixBackend.system_overview(g.store_path)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.SystemOverview.new(), message)
+            }
+            let rows = if err.len() == 0 { nixgen.ui.build_system_info_rows(overview) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
+            let dr = info_rows_to_detail(rows, true)
+            if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
+            open_detail(mut s, "System overview — #${g.number}", dr, g.store_path.clone(), true)
+        }
+        .Home => {
+            let (overview, err) = try {
+                (nixgen.nix.NixBackend.home_overview(g.store_path)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.HomeOverview.new(), message)
+            }
+            let rows = if err.len() == 0 { nixgen.ui.build_home_info_rows(overview) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
+            let dr = info_rows_to_detail(rows, true)
+            if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
+            open_detail(mut s, "Home overview — #${g.number}", dr, g.store_path.clone(), false)
+        }
+        .Devenv => {
+            let project = if g.project.len() > 0 { g.project.clone() } else { g.link_path.clone() }
+            let (overview, err) = try {
+                (nixgen.nix.NixBackend.devenv_overview(project)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.DevenvOverview.new(), message)
+            }
+            let rows = if err.len() == 0 { nixgen.ui.build_devenv_info_rows(overview) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
+            let dr = info_rows_to_detail(rows, true)
+            if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
+            open_detail(mut s, "Devenv overview — ${nixgen.model.basename(project)}", dr, g.store_path.clone(), false)
+        }
+        .Links => ()
+    }
+}
+
+priv fn open_compare(mut s: State) needs { nixgen.nix.NixBackend } {
+    let marked = marked_index(s)
+    let count = active_len(s)
+    if count < 2 { s.status = "Need at least two generations"; return }
+    match nixgen.model.choose_compare_pair(count, s.selected, marked) {
+        .None => { s.status = "Need at least two generations"; }
+        .Some((from_idx, to_idx)) => {
+            let a = active_generation(s, from_idx)
+            let b = active_generation(s, to_idx)
+            let from_store = a.store_path.clone()
+            let to_store = b.store_path.clone()
+            let from_number = a.number
+            let to_number = b.number
+            let from_date = a.date.clone()
+            let to_date = b.date.clone()
+            let text = try { nixgen.nix.NixBackend.diff_closures(from_store, to_store)? } catch {
+                nixgen.nix.NixError { message } => {
+                    open_text_detail(mut s, "Compare #${from_number} → #${to_number}", Vec.new<str>())
+                    s.detail.error = message
+                    return
+                }
+            }
+            let lines = nixgen.model.parse_diff_lines(text)
+            let rows = Vec.new<DetailRow>()
+            match a.closure_size {
+                .Some(from_size) => match b.closure_size {
+                    .Some(to_size) => {
+                        rows.push(DetailRow.new("Closure size: ${nixgen.model.format_size(from_size)} → ${nixgen.model.format_size(to_size)} (${nixgen.model.format_size_delta(from_size, to_size)})"))
+                        rows.push(DetailRow.new(""))
+                    }
+                    .None => ()
+                }
+                .None => ()
+            }
+            for d in lines {
+                let dr = DetailRow.new("${nixgen.model.DiffLine.marker(d)} ${d.text}")
+                dr.heading = false
+                rows.push(dr)
+            }
+            let title = "Compare #${from_number} → #${to_number}  (${from_date} → ${to_date})"
+            open_detail(mut s, title, rows, "", false)
+            s.status = "Loaded diff"
+        }
+    }
+}
+
+priv fn open_why_prompt(mut s: State) {
+    if !is_gen_tab(s) { s.status = "Select a generation first"; return }
+    if active_len(s) == 0 { s.status = "Select a generation first"; return }
+    let g = active_generation(s, s.selected)
+    s.why_root = g.store_path.clone()
+    s.why_label = "${s.tab.label()} #${g.number}"
+    s.why_input = ""
+    s.why_error = ""
+    s.screen = .WhyPrompt
+}
+
+priv fn submit_why(mut s: State) needs { nixgen.nix.NixBackend } {
+    let dep = s.why_input.trim().clone()
+    if dep.len() == 0 { s.why_error = "Enter a dependency path"; return }
+    let root = s.why_root.clone()
+    let label = s.why_label.clone()
+    let text = try { nixgen.nix.NixBackend.why_depends(root, dep)? } catch {
+        nixgen.nix.NixError { message } => {
+            s.why_error = message
+            return
+        }
+    }
+    let lines = nixgen.model.parse_why_output(text)
+    let rows = Vec.new<DetailRow>()
+    for line in lines { rows.push(DetailRow.new(line.clone())) }
+    if rows.len() == 0 { rows.push(DetailRow.new("No output.")) }
+    open_detail(mut s, "Why depends — ${label} on ${dep}", rows, root, false)
+    s.status = "Loaded why-depends"
+    s.screen = .Detail
+}
+
+priv fn open_help(mut s: State) {
+    let lines = Vec.new<str>()
+    lines.push("nixgen — native GUI help")
+    lines.push("")
+    lines.push("Main screen")
+    lines.push("  Tabs: System, Home, Devenv, Links.")
+    lines.push("  Search: filter generations live (System/Home/Devenv).")
+    lines.push("  Reload: reload generations or links for the active tab.")
+    lines.push("  Load sizes: query nix path-info closure sizes for visible generations.")
+    lines.push("  Mark / Compare: mark one generation, select another, then Compare.")
+    lines.push("  Overview: read-only System/Home/Devenv overview for the selected row.")
+    lines.push("  Why depends: enter a dependency store path for the selected generation.")
+    lines.push("  GC roots: read-only GC root listing.")
+    lines.push("  Reclaim: estimate reclaimable old generations and open cleanup actions.")
+    lines.push("  Delete selected / Delete old / GC / Optimise: preview then type the exact word.")
+    lines.push("  Links tab: installed store flakes, nix registry list output, and OS links.")
+    lines.push("")
+    lines.push("Detail screens")
+    lines.push("  Click a row to select it. Use Inspect unit on a systemd service row.")
+    lines.push("  Use Why depends (row) when the selected row exposes a store path.")
+    lines.push("  Back returns to the main screen; Escape also closes the screen.")
+    lines.push("")
+    lines.push("Safety")
+    lines.push("  Read-only views never evaluate Nix code or fetch remote flakes.")
+    lines.push("  Destructive cleanup requires the full preview and the exact confirmation word.")
+    lines.push("  Commands use direct argv, never a shell, and never sudo.")
+    lines.push("  Current and booted generations, embedded Home Manager rows, and Devenv")
+    lines.push("  environments cannot be deleted directly.")
+    lines.push("")
+    lines.push("Terminal interface")
+    lines.push("  Start nixgen with --tui to use the existing terminal UI and its key bindings.")
+    open_text_detail(mut s, "Help", lines)
+}
+
+priv fn open_gc_roots(mut s: State) needs { nixgen.nix.NixBackend } {
+    load_roots(mut s)
+    let rows = Vec.new<DetailRow>()
+    if s.roots_error.len() > 0 {
+        rows.push(DetailRow.new("Error: ${s.roots_error}"))
+    } else if s.roots.len() == 0 {
+        rows.push(DetailRow.new("No GC roots found."))
+    } else {
+        for r in s.roots {
+            let text = "${r.kind.label()}  ${r.root_path}  →  "
+            if r.dangling { text.push("dangling") } else { text.push(r.resolved_path) }
+            rows.push(DetailRow.new(text))
+        }
+    }
+    open_detail(mut s, "GC roots", rows, "", false)
+}
+
+priv fn open_reclaim(mut s: State) needs { nixgen.nix.NixBackend } {
+    load_sizes(mut s)
+    let sys_gens = nixgen.model.reclaim_generations(s.system.view_of())
+    let home_gens = nixgen.model.reclaim_generations(s.home.view_of())
+    let sys_sum = nixgen.model.reclaim_summary(sys_gens.view_of())
+    let home_sum = nixgen.model.reclaim_summary(home_gens.view_of())
+    let lines = Vec.new<str>()
+    lines.push("Estimated reclaimable old generations:")
+    lines.push("System: ${sys_sum.count} generations, ${nixgen.model.format_size(sys_sum.bytes)}, ${sys_sum.pending} pending sizes")
+    lines.push("Home: ${home_sum.count} generations, ${nixgen.model.format_size(home_sum.bytes)}, ${home_sum.pending} pending sizes")
+    lines.push("")
+    lines.push("Old generations (not current/booted):")
+    for g in sys_gens { lines.push("System #${g.number}  ${g.date}  ${format_size_opt(g.closure_size)}") }
+    for g in home_gens { lines.push("Home #${g.number}  ${g.date}  ${format_size_opt(g.closure_size)}") }
+    lines.push("")
+    lines.push("Use Delete selected / Delete all old / GC / Optimise from the toolbar.")
+    open_text_detail(mut s, "Reclaim estimate", lines)
+}
+
+priv fn format_size_opt(opt: Option<u64>) -> str {
+    match opt {
+        .Some(n) => nixgen.model.format_size(n)
+        .None => "--"
+    }
+}
+
+priv fn open_delete_selected_confirm(mut s: State) {
+    if !is_gen_tab(s) { s.status = "Select a generation first"; return }
+    if active_len(s) == 0 { s.status = "No generation selected"; return }
+    let g = active_generation(s, s.selected)
+    let reason = nixgen.model.generation_delete_block_reason(g)
+    if reason.len() > 0 { s.status = reason; return }
+    let profile = nixgen.model.profile_path_for_generation(g)
+    let nums = Vec.new<u64>()
+    nums.push(g.number)
+    let cmd = nixgen.nix.delete_generations_argv(profile, nums)
+    let commands = Vec.new<Vec<str>>()
+    commands.push(cmd.clone())
+    let lines = Vec.new<str>()
+    lines.push("Target: ${g.kind.label()} #${g.number} (${g.date})")
+    lines.push("Profile: ${profile}")
+    lines.push("Link: ${g.link_path}")
+    lines.push("Store: ${g.store_path}")
+    lines.push("Command: ${nixgen.model.format_argv(commands[0])}")
+    lines.push("Runs as current user; no sudo is used.")
+    lines.push("This removes the generation link and makes rollback to it impossible.")
+    lines.push("Store paths stay in /nix/store until garbage collection removes them.")
+    s.confirm = ConfirmState { title: "Delete generation", word: "DELETE", rows: lines.clone(), commands, reload_after: true, input: "", error: "" }
+    s.screen = .Confirm
+}
+
+priv fn open_delete_all_old_confirm(mut s: State) {
+    let sys_gens = Vec.new<nixgen.model.Generation>()
+    let home_gens = Vec.new<nixgen.model.Generation>()
+    for g in nixgen.model.reclaim_generations(s.system.view_of()) {
+        if nixgen.model.generation_delete_block_reason(g).len() == 0 { sys_gens.push(g.clone()) }
+    }
+    for g in nixgen.model.reclaim_generations(s.home.view_of()) {
+        if nixgen.model.generation_delete_block_reason(g).len() == 0 { home_gens.push(g.clone()) }
+    }
+    let commands = Vec.new<Vec<str>>()
+    let lines = Vec.new<str>()
+    lines.push("Delete every generation except current and booted.")
+    lines.push("Embedded Home Manager generations are removed by deleting their System generation.")
+    if sys_gens.len() > 0 {
+        let profile = nixgen.model.profile_path_for_generation(sys_gens[0])
+        let nums = Vec.new<u64>()
+        for g in sys_gens { nums.push(g.number) }
+        let cmd = nixgen.nix.delete_generations_argv(profile, nums)
+        lines.push("System profile: ${profile}")
+        lines.push("Generations: ${nixgen.model.format_generation_numbers(nums)}")
+        lines.push("Command: ${nixgen.model.format_argv(cmd)}")
+        commands.push(cmd)
+    }
+    if home_gens.len() > 0 {
+        let profile = nixgen.model.profile_path_for_generation(home_gens[0])
+        let nums = Vec.new<u64>()
+        for g in home_gens { nums.push(g.number) }
+        let cmd = nixgen.nix.delete_generations_argv(profile, nums)
+        lines.push("Home profile: ${profile}")
+        lines.push("Generations: ${nixgen.model.format_generation_numbers(nums)}")
+        lines.push("Command: ${nixgen.model.format_argv(cmd)}")
+        commands.push(cmd)
+    }
+    if commands.len() == 0 { s.status = "No old generations to delete"; return }
+    lines.push("Runs as current user; no sudo is used.")
+    lines.push("Current and booted generations are never deleted.")
+    lines.push("Store paths stay in /nix/store until garbage collection removes them.")
+    s.confirm = ConfirmState { title: "Delete all old generations", word: "DELETE ALL", rows: lines.clone(), commands, reload_after: true, input: "", error: "" }
+    s.screen = .Confirm
+}
+
+priv fn open_collect_garbage_confirm(mut s: State) {
+    let commands = Vec.new<Vec<str>>()
+    commands.push(nixgen.nix.collect_garbage_argv())
+    let lines = Vec.new<str>()
+    lines.push("Command: ${nixgen.model.format_argv(commands[0])}")
+    lines.push("Direct argv, no shell.")
+    lines.push("Deletes store paths unreachable from any GC root, including old packages and build inputs.")
+    lines.push("This does not delete profile generations by itself; delete generations first to free more.")
+    lines.push("Runs as current user; no sudo is used. NixOS GC often requires root.")
+    s.confirm = ConfirmState { title: "Collect garbage", word: "GC", rows: lines, commands, reload_after: false, input: "", error: "" }
+    s.screen = .Confirm
+}
+
+priv fn open_optimise_confirm(mut s: State) {
+    let commands = Vec.new<Vec<str>>()
+    commands.push(nixgen.nix.optimise_store_argv())
+    let lines = Vec.new<str>()
+    lines.push("Command: ${nixgen.model.format_argv(commands[0])}")
+    lines.push("Direct argv, no shell.")
+    lines.push("Deduplicates identical files in /nix/store with hard links.")
+    lines.push("Does not delete packages, generations, or GC roots.")
+    lines.push("Writes to the Nix store; often requires root. Runs as current user; no sudo.")
+    s.confirm = ConfirmState { title: "Optimise Nix store (packages cleaner)", word: "OPTIMISE", rows: lines, commands, reload_after: false, input: "", error: "" }
+    s.screen = .Confirm
+}
+
+priv fn submit_confirm(mut s: State) needs { nixgen.nix.NixBackend } {
+    let entered = s.confirm.input.trim().clone()
+    if entered != s.confirm.word {
+        s.confirm.error = "Type ${s.confirm.word} exactly to run this action, or Esc to cancel."
+        return
+    }
+    let commands = s.confirm.commands.clone()
+    if commands.len() == 0 {
+        s.confirm.error = "No command was prepared."
+        return
+    }
+    let title = s.confirm.title.clone()
+    let reload_after = s.confirm.reload_after
+    let text = try { nixgen.nix.NixBackend.run_cleanup(commands)? } catch {
+        nixgen.nix.NixError { message } => {
+            s.confirm.error = message
+            return
+        }
+    }
+    let lines = Vec.new<str>()
+    if text.len() == 0 { lines.push("Completed successfully.") } else {
+        for raw in text.lines() { lines.push(raw.clone()) }
+    }
+    if reload_after { reload_generations(mut s) }
+    s.confirm = ConfirmState.new()
+    s.screen = .Detail
+    s.detail = DetailView { title: "Cleanup result — ${title}", rows: Vec.new<DetailRow>(), selected: 0u64, root_store: "", enable_unit: false, error: "" }
+    for line in lines { s.detail.rows.push(DetailRow.new(line.clone())) }
+    s.status = "Cleanup completed"
+}
+
+priv fn open_unit_detail(mut s: State) needs { nixgen.nix.NixBackend } {
+    if !s.detail.enable_unit { s.status = "No unit selected"; return }
+    if s.detail.selected >= s.detail.rows.len() { s.status = "Select a service row first"; return }
+    let row = s.detail.rows[s.detail.selected].clone()
+    if row.service.len() == 0 { s.status = "Select a systemd unit row"; return }
+    let store = s.detail.root_store.clone()
+    let unit = row.service.clone()
+    let (detail, err) = try {
+        (nixgen.nix.NixBackend.unit_detail(store, unit)?, "")
+    } catch {
+        nixgen.nix.NixError { message } => (nixgen.model.UnitDetail.new(), message)
+    }
+    let rows = if err.len() == 0 { nixgen.ui.build_unit_detail_rows(detail) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
+    let dr = info_rows_to_detail(rows, true)
+    if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
+    open_detail(mut s, "Unit detail — ${unit}", dr, store, false)
+}
+
+priv fn run_detail_why(mut s: State) needs { nixgen.nix.NixBackend } {
+    if s.detail.selected >= s.detail.rows.len() { s.status = "Select a row first"; return }
+    let row = s.detail.rows[s.detail.selected].clone()
+    if row.path.len() == 0 { s.status = "Select a row with a path"; return }
+    let root = s.detail.root_store.clone()
+    let dep = row.path.clone()
+    let text = try { nixgen.nix.NixBackend.why_depends(root, dep)? } catch {
+        nixgen.nix.NixError { message } => { s.status = "Why error: ${message}"; return }
+    }
+    let lines = nixgen.model.parse_why_output(text)
+    let rows = Vec.new<DetailRow>()
+    for line in lines { rows.push(DetailRow.new(line.clone())) }
+    if rows.len() == 0 { rows.push(DetailRow.new("No output.")) }
+    open_detail(mut s, "Why depends — ${dep}", rows, root, false)
+}
+
+priv fn has_selected_service(s: State) -> bool {
+    if s.detail.selected >= s.detail.rows.len() { return false }
+    s.detail.rows[s.detail.selected].service.len() > 0
+}
+
+priv fn has_selected_path(s: State) -> bool {
+    if s.detail.selected >= s.detail.rows.len() { return false }
+    s.detail.rows[s.detail.selected].path.len() > 0
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root_style = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root_style }) { mut v =>
+        let esc_msg: Msg = match s.screen {
+            .Main => Msg.ClearSearch
+            .Detail => Msg.BackToMain
+            .Confirm => Msg.CancelModal
+            .WhyPrompt => Msg.WhyCancel
+        }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, move esc_msg)
+        // title row
+        v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("title", "nixgen", v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(t.text) }))
+            v.text("subtitle", "Nix generation explorer and safe cleanup", v.style(ui.Style { color: .Some(t.muted) }))
+            v.space()
+            let status_text = if s.error.len() > 0 { s.error.clone() } else { s.status.clone() }
+            if status_text.len() > 0 {
+                v.text("status", status_text, v.style(ui.Style { color: .Some(if s.error.len() > 0 { t.accent } else { t.muted }) }))
+            }
+        }
+        // tabs
+        let labels = tab_labels(s)
+        ui.kit.tabs(mut v, "tabs", labels.view_of(), s.tab_index(), .Underline, .Dark, |i| {
+            match i {
+                0 => Msg.SelectTab(.System)
+                1 => Msg.SelectTab(.Home)
+                2 => Msg.SelectTab(.Devenv)
+                _ => Msg.SelectTab(.Links)
+            }
+        })
+        match s.screen {
+            .Main => draw_main(s, mut v, t)
+            .Detail => draw_detail(s, mut v, t)
+            .Confirm => draw_confirm(s, mut v, t)
+            .WhyPrompt => draw_why_prompt(s, mut v, t)
+        }
+    }
+}
+
+priv fn draw_main(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    // toolbar
+    v.row("toolbar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        if is_gen_tab(s) {
+            v.field("search", "Search", s.search, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 220.0 }, h: ui.Sizing.Fixed { pt: 32.0 } }, |move text| Msg.SearchChanged(move text))
+            v.button("clear", "Clear", Msg.ClearSearch)
+        }
+        v.button("reload", "Reload", Msg.Reload)
+        v.button("sizes", "Load sizes", Msg.LoadSizes)
+        if is_gen_tab(s) {
+            v.button("mark", "Mark", Msg.ToggleMark)
+            v.button("compare", "Compare", Msg.Compare)
+            v.button("overview", "Overview", Msg.Overview)
+            v.button("why", "Why depends", Msg.WhyDepends)
+        }
+        v.button("roots", "GC roots", Msg.GcRoots)
+        v.button("reclaim", "Reclaim", Msg.Reclaim)
+        v.button("del", "Delete selected", Msg.DeleteSelected)
+        v.button("delall", "Delete old", Msg.DeleteAllOld)
+        v.button("gc", "GC", Msg.CollectGarbage)
+        v.button("opt", "Optimise", Msg.Optimise)
+        v.button("help", "Help", Msg.Help)
+        v.button("quit", "Quit", Msg.Quit)
+    }
+    if s.tab is .Links {
+        draw_links(s, mut v, t)
+    } else {
+        draw_generations(s, mut v, t)
+    }
+}
+
+priv fn draw_generations(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let n = active_len(s)
+    let sel = if n == 0 { 0u64 } else if s.selected >= n { n - 1 } else { s.selected }
+    v.scroll("gen-list", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        if n == 0 {
+            v.label("No generations found.")
+        } else {
+            for i in 0..n {
+                let g = active_generation(s, i)
+                let is_sel = i == sel
+                let is_marked = match s.marked {
+                    .Some(num) => num == g.number
+                    .None => false
+                }
+                let row_style = v.style(ui.Style {
+                    bg: .Some(if is_sel { t.surface } else { t.bg })
+                    hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 6.0)
+                })
+                let text_style = v.style(ui.Style {
+                    font: ui.Font.sized(13.0, ui.FACE_MONO)
+                    color: .Some(if is_sel { t.text } else { t.muted })
+                })
+                v.row_ix(i, ui.Box { style: row_style, gap: 4.0 }) { mut v =>
+                    v.on_click(Msg.SelectRow(i))
+                    v.text("row", generation_row_text(g, is_marked), text_style)
+                }
+            }
+        }
+    }
+    if s.marked is .Some(_) {
+        v.label("Marked generation set; Compare uses it.")
+    }
+}
+
+priv fn draw_links(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let n = s.links.entries.len()
+    let link_sel = if n == 0 { 0u64 } else if s.link_selected >= n { n - 1 } else { s.link_selected }
+    if s.links.error.len() > 0 {
+        v.label("Error: ${s.links.error}")
+    }
+    v.scroll("links-list", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        if n == 0 {
+            v.label("No flakes or links found.")
+        } else {
+            for i in 0..n {
+                let e = s.links.entries[i].clone()
+                let is_sel = i == s.link_selected
+                let row_style = v.style(ui.Style {
+                    bg: .Some(if is_sel { t.surface } else { t.bg })
+                    hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 6.0)
+                })
+                let text_style = v.style(ui.Style {
+                    font: ui.Font.sized(13.0, ui.FACE_MONO)
+                    color: .Some(if is_sel { t.text } else { t.muted })
+                })
+                let resolved = if e.dangling { "dangling" } else if e.kind is .Store { "flake.nix" } else if e.resolved.len() > 0 { e.resolved.clone() } else { "--" }
+                let line = "${e.kind.label()}  ${e.scope}  ${e.name}  →  ${e.target}  (${resolved})"
+                v.row_ix(i, ui.Box { style: row_style, gap: 4.0 }) { mut v =>
+                    v.on_click(Msg.SelectLink(i))
+                    v.text("row", line, text_style)
+                }
+            }
+        }
+    }
+    if n > 0 && link_sel < n {
+        let e = s.links.entries[link_sel].clone()
+        v.text("detail", "Kind: ${e.kind.label()}  Scope: ${e.scope}  Name: ${e.name}", v.style(ui.Style { color: .Some(t.muted) }))
+        v.text("target", "Target: ${e.target}", v.style(ui.Style { color: .Some(t.text) }))
+        v.text("resolved", "Resolved: ${if e.dangling { "dangling" } else { if e.resolved.len() > 0 { e.resolved } else { "--" } }}", v.style(ui.Style { color: .Some(t.text) }))
+    }
+}
+
+priv fn draw_detail(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    v.row("detail-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", s.detail.title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.text) }))
+        v.space()
+        v.button("back", "Back", Msg.BackToMain)
+    }
+    if s.detail.error.len() > 0 {
+        v.label("Error: ${s.detail.error}")
+    }
+    v.scroll("detail-list", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        if s.detail.rows.len() == 0 {
+            v.label("No data.")
+        } else {
+            for i in 0..s.detail.rows.len() {
+                let r = s.detail.rows[i].clone()
+                let is_sel = i == s.detail.selected
+                let row_style = v.style(ui.Style {
+                    bg: .Some(if is_sel { t.surface } else { t.bg })
+                    hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
+                    radius: 4.0
+                    pad: ui.Insets.xy(8.0, 4.0)
+                })
+                let text_style = v.style(ui.Style {
+                    font: if r.heading { ui.Font.sized(13.0, ui.FACE_SEMIBOLD) } else { ui.Font.sized(13.0, ui.FACE_MONO) }
+                    color: .Some(if r.heading { t.text } else if is_sel { t.text } else { t.muted })
+                })
+                v.row_ix(i, ui.Box { style: row_style, gap: 4.0 }) { mut v =>
+                    v.on_click(Msg.SelectDetail(i))
+                    v.text("row", r.text, text_style)
+                }
+            }
+        }
+    }
+    v.row("detail-actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        if has_selected_service(s) {
+            v.button("unit", "Inspect unit", Msg.InspectUnit)
+        }
+        if has_selected_path(s) {
+            v.button("whyrow", "Why depends (row)", Msg.WhyDepends)
+        }
+        v.button("back2", "Back", Msg.BackToMain)
+    }
+}
+
+priv fn draw_confirm(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    v.row("confirm-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", "Confirm: ${s.confirm.title}", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) }))
+        v.space()
+        v.button("cancel", "Cancel", Msg.CancelModal)
+    }
+    v.scroll("confirm-list", ui.Box { h: .Fixed { pt: 260.0 }, w: .Fill }) { mut v =>
+        for line in s.confirm.rows {
+            v.label(line)
+        }
+    }
+    if s.confirm.error.len() > 0 {
+        v.label("Error: ${s.confirm.error}")
+    }
+    v.row("confirm-input", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("confirm-field", "Type ${s.confirm.word}", s.confirm.input, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 260.0 }, h: ui.Sizing.Fixed { pt: 32.0 } }, |move text| Msg.ConfirmChanged(move text))
+        v.button("submit", "Run", Msg.ConfirmSubmit)
+        v.button("cancel2", "Cancel", Msg.CancelModal)
+    }
+    v.label("Type the exact word to run the action. Esc cancels.")
+}
+
+priv fn draw_why_prompt(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    v.row("why-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", "Why depends — ${s.why_label}", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.text) }))
+        v.space()
+        v.button("cancel", "Cancel", Msg.WhyCancel)
+    }
+    v.label("Root: ${s.why_root}")
+    if s.why_error.len() > 0 { v.label("Error: ${s.why_error}") }
+    v.row("why-input", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("why-field", "Dependency path", s.why_input, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 420.0 }, h: ui.Sizing.Fixed { pt: 32.0 } }, |move text| Msg.WhyInputChanged(move text))
+    }
+    v.label("Enter dependency store path, then press Run.")
+    v.button("run", "Run", Msg.WhySubmit)
+    v.button("cancel2", "Cancel", Msg.WhyCancel)
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { nixgen.nix.NixBackend } {
+    match msg {
+        .SelectTab(tab) => {
+            s.tab = tab
+            reset_tab_selection(mut s)
+            s.screen = .Main
+            if tab is .Links { load_links(mut s) }
+            s.status = ""
+        }
+        .SelectRow(i) => {
+            let n = active_len(s)
+            if i < n { s.selected = i }
+        }
+        .SelectLink(i) => {
+            let n = s.links.entries.len()
+            if i < n { s.link_selected = i }
+        }
+        .SelectDetail(i) => {
+            if i < s.detail.rows.len() { s.detail.selected = i }
+        }
+        .SearchChanged(text) => {
+            if is_gen_tab(s) { set_search(mut s, text) }
+        }
+        .ClearSearch => {
+            s.search = ""
+            update_matches(mut s)
+        }
+        .Reload => {
+            if s.tab is .Links { load_links(mut s); s.status = "Reloaded links" }
+            else { reload_generations(mut s) }
+        }
+        .LoadSizes => { load_sizes(mut s) }
+        .ToggleMark => {
+            if !is_gen_tab(s) { return move cmds }
+            if active_len(s) == 0 { return move cmds }
+            let g = active_generation(s, s.selected)
+            match s.marked {
+                .Some(n) => if n == g.number { s.marked = .None } else { s.marked = .Some(g.number) }
+                .None => s.marked = .Some(g.number)
+            }
+        }
+        .Compare => { open_compare(mut s) }
+        .Overview => {
+            open_overview(mut s, s.tab)
+        }
+        .InspectUnit => { open_unit_detail(mut s) }
+        .WhyInputChanged(text) => { s.why_input = text }
+        .WhyDepends => {
+            if s.screen is .Detail {
+                run_detail_why(mut s)
+            } else {
+                open_why_prompt(mut s)
+            }
+        }
+        .WhySubmit => { submit_why(mut s) }
+        .WhyCancel => { s.screen = .Main; s.why_error = "" }
+        .Help => { open_help(mut s) }
+        .GcRoots => { open_gc_roots(mut s) }
+        .Reclaim => { open_reclaim(mut s) }
+        .DeleteSelected => { open_delete_selected_confirm(mut s) }
+        .DeleteAllOld => { open_delete_all_old_confirm(mut s) }
+        .CollectGarbage => { open_collect_garbage_confirm(mut s) }
+        .Optimise => { open_optimise_confirm(mut s) }
+        .ConfirmChanged(text) => { s.confirm.input = text }
+        .ConfirmSubmit => { submit_confirm(mut s) }
+        .CancelModal => { s.screen = .Main; s.confirm = ConfirmState.new() }
+        .CloseDetail => { s.screen = .Main }
+        .BackToMain => { s.screen = .Main }
+        .Quit => { cmds.quit() }
+    }
+    move cmds
+}
+
+pub fn run_gui() -> u8 needs { nixgen.nix.NixBackend, ui.WindowHost } {
+    let state = initial_state()
+    ui.run("nixgen", 1280.0, 820.0, state, draw, on)
+}

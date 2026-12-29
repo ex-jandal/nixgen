@@ -1,16 +1,6 @@
 namespace nixgen
 
-pub fn main() -> u8 {
-    provide {
-        std.sys.Host
-        std.os.Libc
-        std.os.ExitCleanup
-        terminal.HostSys
-        terminal.TermWakeCtlSys
-        terminal.TermWakeSys
-        std.tasks.PoolTasks
-        nixgen.nix.NixBackend.Live
-    } {
+priv fn run_tui() -> u8 needs { nixgen.nix.NixBackend, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
         let state = nixgen.ui.initial_state()
         let config = tui.RunConfig { title: "nixgen" }
         let caps = terminal.caps_from_env()
@@ -125,5 +115,75 @@ pub fn main() -> u8 {
         let _ = std.sync.Channel.into_vec(move why_ch)
         let _ = std.sync.Channel.into_vec(move cleanup_ch)
         if status == 0 { 0 } else { 1 }
+}
+
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host
+        std.os.Libc
+        std.os.ExitCleanup
+        terminal.HostSys
+        terminal.TermWakeCtlSys
+        terminal.TermWakeSys
+        std.tasks.PoolTasks
+        nixgen.nix.NixBackend.Live
+    } {
+        let args = std.os.args()
+        let tui_mode = false
+        let help = false
+        let unknown = false
+        for a in args {
+            if a == "--tui" {
+                tui_mode = true
+            } else if a == "--help" || a == "-h" {
+                help = true
+            } else {
+                unknown = true
+            }
+        }
+        if unknown {
+            let msg = "nixgen: unknown option\nUsage: nixgen [--tui] [--help]\n"
+            let bytes: [u8] = msg
+            let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bytes)?; true } catch {
+                std.sys.IoError { .. } => false,
+            }
+            return 2u8
+        }
+        if help {
+            let msg = "nixgen — Nix generation explorer (native GUI by default)\nUsage: nixgen [--tui] [--help]\n  --tui  use the terminal interface\n"
+            let bytes: [u8] = msg
+            let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bytes)?; true } catch {
+                std.sys.IoError { .. } => false,
+            }
+            return 0u8
+        }
+        if tui_mode {
+            return run_tui()
+        }
+    }
+    provide {
+        std.sys.Host
+        std.os.Libc
+        std.os.ExitCleanup
+        terminal.HostSys
+        terminal.TermWakeCtlSys
+        terminal.TermWakeSys
+        std.tasks.PoolTasks
+        nixgen.nix.NixBackend.Live
+        ui.WindowHost
+    } {
+        let code = nixgen.gui.run_gui()
+        if code == 2u8 {
+            let msg = "nixgen: could not open a native window; run with --tui for the terminal interface\n"
+            let bytes: [u8] = msg
+            let _ = try {
+                std.sys.Stdio.write_err_bytes(bytes)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        }
+        code
     }
 }

@@ -23,6 +23,7 @@ pub service NixBackend default NixBackend.Live {
     fn home_overview(store_path: str) -> nixgen.model.HomeOverview fails { NixError };
     fn unit_detail(system_store_path: str, unit_name: str) -> nixgen.model.UnitDetail fails { NixError };
     fn links() -> nixgen.model.LinksInfo fails { NixError };
+    fn run_cleanup(commands: Vec<Vec<str>>) -> str fails { NixError };
 }
 
 /// Exact argv for listing configured Nix flake registry aliases.
@@ -1198,5 +1199,9 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
 
     fn links() -> nixgen.model.LinksInfo fails { NixError } {
         fetch_links()
+    }
+
+    fn run_cleanup(commands: Vec<Vec<str>>) -> str fails { NixError } {
+        nixgen.nix.run_cleanup_commands(commands)?
     }
 }

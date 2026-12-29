@@ -2169,7 +2169,7 @@ priv fn visible_position(visible: [u64], idx: u64) -> u64 {
     0u64
 }
 
-priv fn build_devenv_info_rows(move overview: nixgen.model.DevenvOverview) -> Vec<DevenvInfoRow> {
+pub fn build_devenv_info_rows(move overview: nixgen.model.DevenvOverview) -> Vec<DevenvInfoRow> {
     let rows = Vec.new<DevenvInfoRow>()
     rows.push(info_heading("\u{25B8} PATHS"))
     let shell_path = overview.shell_path
@@ -2249,7 +2249,7 @@ priv fn build_devenv_info_rows(move overview: nixgen.model.DevenvOverview) -> Ve
     rows
 }
 
-priv fn build_system_info_rows(move overview: nixgen.model.SystemOverview) -> Vec<DevenvInfoRow> {
+pub fn build_system_info_rows(move overview: nixgen.model.SystemOverview) -> Vec<DevenvInfoRow> {
     let rows = Vec.new<DevenvInfoRow>()
     rows.push(info_heading("\u{25B8} PATHS"))
     let system_store = overview.store_path
@@ -2337,7 +2337,7 @@ priv fn build_system_info_rows(move overview: nixgen.model.SystemOverview) -> Ve
     rows
 }
 
-priv fn build_home_info_rows(move overview: nixgen.model.HomeOverview) -> Vec<DevenvInfoRow> {
+pub fn build_home_info_rows(move overview: nixgen.model.HomeOverview) -> Vec<DevenvInfoRow> {
     let rows = Vec.new<DevenvInfoRow>()
     rows.push(info_heading("\u{25B8} PATHS"))
     let home_store = overview.store_path
@@ -2409,7 +2409,7 @@ priv fn build_home_info_rows(move overview: nixgen.model.HomeOverview) -> Vec<De
     rows
 }
 
-priv fn build_unit_detail_rows(move detail: nixgen.model.UnitDetail) -> Vec<DevenvInfoRow> {
+pub fn build_unit_detail_rows(move detail: nixgen.model.UnitDetail) -> Vec<DevenvInfoRow> {
     let rows = Vec.new<DevenvInfoRow>()
     rows.push(info_heading("\u{25B8} PATHS"))
     let unit_path = detail.unit_path

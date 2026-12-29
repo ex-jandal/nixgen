@@ -1,0 +1,22 @@
+Workspace {
+    members: [
+        "."
+        "pkg/ansi"
+        "pkg/abi"
+        "pkg/color"
+        "pkg/fuzzy"
+        "pkg/gpu"
+        "pkg/motion"
+        "pkg/terminal"
+        "pkg/toml"
+        "pkg/tui"
+        "pkg/ui"
+        "pkg/ui/app"
+        "pkg/ui/authority"
+        "pkg/ui/doc"
+        "pkg/ui/handoff"
+        "pkg/ui/render_plan"
+        "pkg/ui/tokens"
+        "pkg/verify"
+    ]
+}

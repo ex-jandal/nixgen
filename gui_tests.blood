@@ -1,0 +1,153 @@
+namespace nixgen.gui
+
+priv fn sample_generation(kind: nixgen.model.Kind, number: u64, current: bool, booted: bool) -> nixgen.model.Generation {
+    nixgen.model.Generation {
+        kind
+        number
+        link_path: "/nix/var/nix/profiles/system-${number}-link"
+        store_path: "/nix/store/hash${number}-nixos-system"
+        date: "2026-12-29 12:10"
+        current
+        booted
+    }
+}
+
+priv fn sample_state() -> State {
+    let s = State.new()
+    s.system.push(sample_generation(.System, 603, true, true))
+    s.system.push(sample_generation(.System, 602, false, false))
+    s.home.push(sample_generation(.Home, 5, true, false))
+    s
+}
+
+test "draws main generation screen headlessly" {
+    let st = sample_state()
+    let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    assert scene.rect_of(ui.key("root")) is .Some(_)
+    assert scene.rect_of(ui.key("root").child("tabs")) is .Some(_)
+    assert scene.rect_of(ui.key("root").child("toolbar").child("search")) is .Some(_)
+    assert scene.rect_of(ui.key("root").child("gen-list")) is .Some(_)
+}
+
+test "search and selection update filtered generations" {
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let st = sample_state()
+        let _ = on(mut st, .SelectRow(1), ui.Cmds.new<Msg>())
+        assert st.selected == 1
+        let _ = on(mut st, .SearchChanged("hash602"), ui.Cmds.new<Msg>())
+        assert st.search == "hash602"
+        assert st.matches.len() == 1
+        assert active_len(st) == 1
+        assert active_generation(st, 0).number == 602
+        let _ = on(mut st, .ClearSearch, ui.Cmds.new<Msg>())
+        assert active_len(st) == 2
+        let _ = on(mut st, .SelectRow(1), ui.Cmds.new<Msg>())
+        let _ = on(mut st, .ToggleMark, ui.Cmds.new<Msg>())
+        assert st.marked is .Some(602)
+        let _ = on(mut st, .ToggleMark, ui.Cmds.new<Msg>())
+        assert st.marked is .None
+    }
+}
+
+test "tab switching resets search and opens links screen headlessly" {
+    let st = sample_state()
+    st.search = "603"
+    st.selected = 0
+    st.marked = .Some(603)
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let _ = on(mut st, .SelectTab(.Links), ui.Cmds.new<Msg>())
+    }
+    assert st.tab is .Links
+    assert st.search.len() == 0
+    assert st.selected == 0
+    assert st.marked is .None
+    let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    assert scene.rect_of(ui.key("root")) is .Some(_)
+    assert scene.rect_of(ui.key("root").child("links-list")) is .Some(_)
+}
+
+test "detail and confirm screens draw and invalid confirmation is rejected" {
+    let st = State.new()
+    st.screen = .Detail
+    st.detail = DetailView {
+        title: "System overview"
+        rows: [DetailRow { text: "Heading", path: "", service: "", heading: true }]
+        selected: 0u64
+        root_store: "/nix/store/hash-nixos-system"
+        enable_unit: true
+        error: ""
+    }
+    let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    assert scene.rect_of(ui.key("root").child("detail-list")) is .Some(_)
+
+    let cs = State.new()
+    cs.screen = .Confirm
+    cs.confirm = ConfirmState {
+        title: "Delete generation"
+        word: "DELETE"
+        rows: ["Target: System #2"]
+        commands: Vec.new<Vec<str>>()
+        reload_after: false
+        input: "delete"
+        error: ""
+    }
+    let scene2 = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene2.prefer(.Instant)
+    let shell2 = ui.Window.headless(.Dark)
+    let _ = scene2.step_with(cs, mut shell2, ui.OutlineText {}, draw)
+    assert scene2.rect_of(ui.key("root").child("confirm-input").child("confirm-field")) is .Some(_)
+    assert scene2.rect_of(ui.key("root").child("confirm-input").child("submit")) is .Some(_)
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let _ = on(mut cs, .ConfirmSubmit, ui.Cmds.new<Msg>())
+    }
+    assert cs.screen is .Confirm
+    assert cs.confirm.error.len() > 0
+}
+
+test "why prompt input and detail row selection update state" {
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let st = sample_state()
+        let _ = on(mut st, .WhyDepends, ui.Cmds.new<Msg>())
+        assert st.screen is .WhyPrompt
+        assert st.why_root == "/nix/store/hash603-nixos-system"
+        let _ = on(mut st, .WhyInputChanged("/nix/store/dep"), ui.Cmds.new<Msg>())
+        assert st.why_input == "/nix/store/dep"
+        let _ = on(mut st, .WhyCancel, ui.Cmds.new<Msg>())
+        assert st.screen is .Main
+
+        st.screen = .Detail
+        st.detail = DetailView {
+            title: "Overview"
+            rows: [DetailRow { text: "row", path: "/nix/store/dep", service: "sshd.service", heading: false }]
+            selected: 0u64
+            root_store: "/nix/store/hash-nixos-system"
+            enable_unit: true
+            error: ""
+        }
+        let _ = on(mut st, .SelectDetail(0), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 0
+        assert has_selected_service(st)
+        assert has_selected_path(st)
+    }
+}
