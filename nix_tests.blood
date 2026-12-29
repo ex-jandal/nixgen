@@ -63,3 +63,10 @@ test "why_depends argv passes root and dependency directly" {
     assert argv[2] == "/nix/store/root"
     assert argv[3] == "/nix/store/dep"
 }
+
+test "config path prefers NIXGEN_CONFIG then XDG then HOME" {
+    assert config_path_from("/x/c.toml", "/xdg", "/home/u") == .Some("/x/c.toml")
+    assert config_path_from("", "/xdg", "/home/u") == .Some("/xdg/nixgen/config.toml")
+    assert config_path_from("", "", "/home/u") == .Some("/home/u/.config/nixgen/config.toml")
+    assert config_path_from("", "", "") == .None
+}

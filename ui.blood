@@ -99,6 +99,13 @@ pub enum Mode {
     Insert
 }
 
+@derive(Copy, Eq, Show)
+pub enum PromptKind {
+    None
+    Why
+    Search
+}
+
 /// Whole-screen state owned by the TUI loop.
 pub struct State {
     pub system: Vec<nixgen.model.Generation>
@@ -109,9 +116,14 @@ pub struct State {
     pub rows: u64
     pub pending_g: bool
     pub mode: Mode
+    pub prompt_kind: PromptKind
     pub status: str
     pub system_error: str
     pub home_error: str
+    pub config_error: str
+    pub search: str
+    pub search_prev: str
+    pub matches: Vec<u64>
     pub cache: nixgen.model.SizeCache
     pub pending_sizes: Vec<str>
     pub outbox: Vec<str>
@@ -143,9 +155,14 @@ pub fn State.new() -> State {
         rows: 24u64
         pending_g: false
         mode: .Normal
+        prompt_kind: .None
         status: ""
         system_error: ""
         home_error: ""
+        config_error: ""
+        search: ""
+        search_prev: ""
+        matches: Vec.new<u64>()
         cache: nixgen.model.SizeCache.new()
         pending_sizes: Vec.new<str>()
         outbox: Vec.new<str>()
@@ -239,6 +256,7 @@ priv fn reload_roots(mut s: State) needs { nixgen.nix.NixBackend } {
 priv fn start_prompt(mut s: State, root_path: str, label: str) {
     s.prompt_root = root_path.clone()
     s.prompt_label = label.clone()
+    s.prompt_kind = .Why
     s.input = ""
     s.mode = .Insert
     s.pending_g = false
@@ -246,12 +264,11 @@ priv fn start_prompt(mut s: State, root_path: str, label: str) {
 }
 
 priv fn prompt_selected_generation(mut s: State) {
-    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
-    if s.selected >= gens.len() {
+    if s.selected >= active_len(s) {
         s.status = "Select a generation first"
         return
     }
-    let g = gens[s.selected]
+    let g = active_generation(s, s.selected)
     let label = "${s.tab.label()} #${g.number}"
     start_prompt(mut s, g.store_path, label)
 }
@@ -268,10 +285,53 @@ priv fn prompt_selected_root(mut s: State) {
 }
 
 priv fn cancel_prompt(mut s: State) {
+    let was_search = s.prompt_kind is .Search
     s.mode = .Normal
+    s.prompt_kind = .None
     s.input = ""
     s.prompt_root = ""
     s.prompt_label = ""
+    s.status = ""
+    if was_search {
+        s.search = s.search_prev.clone()
+        update_matches(mut s, false)
+    }
+}
+
+priv fn sync_prompt_edit(mut s: State) {
+    if s.prompt_kind is .Search {
+        s.search = s.input.trim().clone()
+        update_matches(mut s, true)
+    }
+}
+
+priv fn open_search(mut s: State) {
+    s.search_prev = s.search.clone()
+    s.prompt_kind = .Search
+    s.prompt_root = ""
+    s.prompt_label = "Search"
+    s.input = s.search.clone()
+    s.mode = .Insert
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn submit_search(mut s: State) {
+    s.search = s.input.trim().clone()
+    update_matches(mut s, false)
+    s.mode = .Normal
+    s.prompt_kind = .None
+    s.input = ""
+    s.prompt_root = ""
+    s.prompt_label = ""
+    s.status = ""
+}
+
+priv fn clear_search(mut s: State) {
+    if s.search.len() == 0 { return }
+    s.search = ""
+    s.search_prev = ""
+    update_matches(mut s, false)
     s.status = ""
 }
 
@@ -301,6 +361,7 @@ priv fn submit_prompt(mut s: State) {
     s.input = ""
     s.prompt_root = ""
     s.prompt_label = ""
+    s.prompt_kind = .None
     s.mode = .Normal
     s.view = .Why
     s.pending_g = false
@@ -330,11 +391,16 @@ priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         return .Redraw
     }
     if code == terminal.KEY_ENTER {
-        submit_prompt(mut s)
+        if s.prompt_kind is .Search {
+            submit_search(mut s)
+        } else {
+            submit_prompt(mut s)
+        }
         return .Redraw
     }
     if code == 21u32 || (ctrl && code == K_U) {
         s.input = ""
+        sync_prompt_edit(mut s)
         return .Redraw
     }
     if code == 127u32 || code == 8u32 {
@@ -343,11 +409,13 @@ priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
             let next = s.input[..cut].clone()
             s.input = next
         }
+        sync_prompt_edit(mut s)
         return .Redraw
     }
     if ctrl { return .None }
     if code >= 32u32 && code <= 0x10FFFFu32 {
         std.text.push_scalar(mut s.input, code)
+        sync_prompt_edit(mut s)
         return .Redraw
     }
     .None
@@ -385,10 +453,11 @@ priv fn scroll_why_up(mut s: State, amount: u64) {
     }
 }
 
-priv fn find_index_by_number(gens: [nixgen.model.Generation], number: u64) -> Option<u64> {
-    let n = gens.len()
+priv fn find_visible_index(s: State, number: u64) -> Option<u64> {
+    let n = active_len(s)
     for i in 0..n {
-        if gens[i].number == number { return .Some(i) }
+        let g = active_generation(s, i)
+        if g.number == number { return .Some(i) }
     }
     .None
 }
@@ -408,18 +477,17 @@ priv fn request_compare(mut s: State) {
 }
 
 priv fn open_compare(mut s: State) {
-    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
     let mark_idx: Option<u64> = match s.mark_number {
-        .Some(n) => find_index_by_number(gens, n),
+        .Some(n) => find_visible_index(s, n),
         .None => .None,
     }
-    match nixgen.model.choose_compare_pair(gens.len(), s.selected, mark_idx) {
+    match nixgen.model.choose_compare_pair(active_len(s), s.selected, mark_idx) {
         .None => {
             s.status = "Need at least two generations to compare"
         },
         .Some((from_idx, to_idx)) => {
-            let a = gens[from_idx]
-            let b = gens[to_idx]
+            let a = active_generation(s, from_idx)
+            let b = active_generation(s, to_idx)
             let from_number = a.number
             let to_number = b.number
             let from_store = a.store_path.clone()
@@ -461,9 +529,8 @@ priv fn retry_compare(mut s: State) {
 }
 
 priv fn toggle_mark(mut s: State) {
-    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
-    if s.selected >= gens.len() { return }
-    let number = gens[s.selected].number
+    if s.selected >= active_len(s) { return }
+    let number = active_generation(s, s.selected).number
     match s.mark_number {
         .Some(n) => {
             if n == number {
@@ -575,8 +642,33 @@ pub fn melange_theme(depth: std.sys.ColorDepth) -> tui.Theme {
     }
 }
 
-priv fn active_len(s: State) -> u64 {
+priv fn raw_active_len(s: State) -> u64 {
     if s.tab is .System { s.system.len() } else { s.home.len() }
+}
+
+priv fn active_len(s: State) -> u64 {
+    if s.search.len() == 0 { raw_active_len(s) } else { s.matches.len() }
+}
+
+priv fn active_index(s: State, i: u64) -> u64 {
+    if s.search.len() == 0 { i } else { s.matches[i] }
+}
+
+priv fn active_generation(s: State, i: u64) -> nixgen.model.Generation {
+    let idx = active_index(s, i)
+    if s.tab is .System { s.system[idx].clone() } else { s.home[idx].clone() }
+}
+
+priv fn update_matches(mut s: State, reset: bool) {
+    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
+    s.matches = nixgen.model.search_generations(s.search, gens)
+    if reset {
+        s.selected = 0
+        s.scroll_top = 0
+        s.pending_g = false
+    } else {
+        clamp_selection(mut s)
+    }
 }
 
 priv fn clamp_selection(mut s: State) {
@@ -599,6 +691,7 @@ priv fn switch_tab(mut s: State, kind: nixgen.model.Kind) {
     s.scroll_top = 0
     s.pending_g = false
     s.mark_number = .None
+    update_matches(mut s, true)
 }
 
 priv fn move_down(mut s: State, amount: u64) {
@@ -627,19 +720,40 @@ priv fn load_kind(kind: nixgen.model.Kind) -> (Vec<nixgen.model.Generation>, str
     }
 }
 
+priv fn load_config_error() -> str needs { nixgen.nix.NixBackend } {
+    try {
+        let _ = nixgen.nix.NixBackend.config()?
+        ""
+    } catch {
+        nixgen.nix.NixError { message } => message,
+    }
+}
+
 pub fn initial_state() -> State needs { nixgen.nix.NixBackend } {
     let s = State.new()
+    let cerr = load_config_error()
+    if cerr.len() > 0 {
+        s.config_error = cerr
+        return s
+    }
     let (sys, serr) = load_kind(.System)
     let (home, herr) = load_kind(.Home)
     s.system = sys
     s.home = home
     s.system_error = serr
     s.home_error = herr
+    update_matches(mut s, true)
     queue_missing_sizes(mut s)
     s
 }
 
 priv fn reload(mut s: State) needs { nixgen.nix.NixBackend } {
+    let cerr = load_config_error()
+    s.config_error = cerr
+    if s.config_error.len() > 0 {
+        s.status = "Config error"
+        return
+    }
     let (sys, serr) = load_kind(.System)
     let (home, herr) = load_kind(.Home)
     s.system = sys
@@ -649,8 +763,8 @@ priv fn reload(mut s: State) needs { nixgen.nix.NixBackend } {
     s.size_error = ""
     s.mark_number = .None
     apply_cached_sizes(mut s)
+    update_matches(mut s, false)
     queue_missing_sizes(mut s)
-    clamp_selection(mut s)
     s.status = "Reloaded"
 }
 
@@ -672,6 +786,7 @@ const K_C: u32 = 'c'
 const K_SPACE: u32 = ' '
 const K_W: u32 = 'w'
 const K_SHIFT_R: u32 = 'R'
+const K_SLASH: u32 = '/'
 
 priv fn handle_compare_key(mut s: State, code: u32) -> tui.Action {
     if s.pending_g && code != K_G {
@@ -902,6 +1017,14 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         s.scroll_top = 0
         return .Redraw
     }
+    if code == K_SLASH {
+        open_search(mut s)
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE {
+        clear_search(mut s)
+        return .Redraw
+    }
     if code == K_R {
         reload(mut s)
         return .Redraw
@@ -1082,12 +1205,22 @@ priv fn draw_titlebar(mut v: tui.View<Msg>, th: tui.Theme, hint: str) {
 }
 
 priv fn draw_prompt(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
-    v.row_keyed("why-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
-        v.text(" why-depends ${s.prompt_label} → ", foreground: th.accent.foreground, bold: true)
-        v.text(s.input, foreground: th.text.foreground)
-        v.text("▏", foreground: th.accent.foreground)
-        v.spacer(.Fill, .fixed(1))
-        v.text("Enter run  Esc cancel", foreground: th.faint.foreground, dim: true)
+    if s.prompt_kind is .Search {
+        v.row_keyed("search-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
+            v.text(" / ", foreground: th.accent.foreground, bold: true)
+            v.text(s.input, foreground: th.text.foreground)
+            v.text("▏", foreground: th.accent.foreground)
+            v.spacer(.Fill, .fixed(1))
+            v.text("Enter keep  Esc cancel", foreground: th.faint.foreground, dim: true)
+        }
+    } else {
+        v.row_keyed("why-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
+            v.text(" why-depends ${s.prompt_label} → ", foreground: th.accent.foreground, bold: true)
+            v.text(s.input, foreground: th.text.foreground)
+            v.text("▏", foreground: th.accent.foreground)
+            v.spacer(.Fill, .fixed(1))
+            v.text("Enter run  Esc cancel", foreground: th.faint.foreground, dim: true)
+        }
     }
 }
 
@@ -1387,12 +1520,26 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     let active: nixgen.model.Kind = s.tab
     let active_ix: u64 = if s.tab is .System { 0 } else { 1 }
-    let err: str = if s.tab is .System { s.system_error.clone() } else { s.home_error.clone() }
-    let empty_msg = if s.tab is .System { "No system generations found." } else { "No Home Manager generations found." }
+    let err: str = if s.config_error.len() > 0 {
+        s.config_error.clone()
+    } else if s.tab is .System {
+        s.system_error.clone()
+    } else {
+        s.home_error.clone()
+    }
+    let total_count = raw_active_len(s)
+    let filtered = s.search.len() > 0
+    let empty_msg = if filtered {
+        "No generations match \"${s.search}\"."
+    } else if s.tab is .System {
+        "No system generations found."
+    } else {
+        "No Home Manager generations found."
+    }
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        draw_titlebar(mut v, th, "read-only · c compare · R roots · Space mark")
+        draw_titlebar(mut v, th, "read-only · / search · c compare · R roots")
 
         // System / Home tab strip
         let tabs = Vec.with_capacity<tui.kit.TabItem>(2)
@@ -1419,15 +1566,14 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             v.divider(foreground: th.border, border: .Single)
             if err.len() > 0 {
                 v.text(" ${err}", foreground: th.danger.foreground, wrap: true)
-                v.text(" Press h/l or 1/2 to switch tabs, r to reload, q to quit.", foreground: th.quiet.foreground, dim: true)
+                v.text(" Press h/l or 1/2 to switch tabs, / to search, r to reload, q to quit.", foreground: th.quiet.foreground, dim: true)
             } else if count == 0 {
                 v.text(" ${empty_msg}", foreground: th.quiet.foreground)
-                v.text(" Press h/l or 1/2 to switch tabs, r to reload, q to quit.", foreground: th.faint.foreground, dim: true)
+                v.text(" Press h/l or 1/2 to switch tabs, / to search, r to reload, q to quit.", foreground: th.faint.foreground, dim: true)
             } else {
                 v.scroll("gen-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.scroll_top.to_u32(), scrollbar: true }) { v =>
-                    let list: [nixgen.model.Generation] = if active is .System { s.system.view_of() } else { s.home.view_of() }
                     for i in 0..count {
-                        let g = list[i]
+                        let g = active_generation(s, i)
                         let is_sel = i == s.selected
                         let row_bg = if is_sel { th.selected } else { th.base }
                         let number_fg = if is_sel { th.accent.foreground } else { th.text.foreground }
@@ -1471,12 +1617,19 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         }
         let pos = if count == 0 { "0/0" } else { "${s.selected + 1}/${count}" }
         let loading = if s.pending_sizes.len() > 0 { "  ${s.pending_sizes.len()} sizes loading" } else { "" }
-        let right = " ${active.label()}  ${pos}  ${count} gens${loading} "
+        let right = if filtered {
+            " ${active.label()}  ${pos}  ${count}/${total_count} gens${loading} "
+        } else {
+            " ${active.label()}  ${pos}  ${count} gens${loading} "
+        }
         v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
             v.badge(mode_label, tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
             v.text(" nixgen ", foreground: th.text.foreground, bold: true)
             v.text("│", foreground: th.faint.foreground)
             v.text(" ${active.label()} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if filtered {
+                v.text(" /${s.search} ", foreground: th.warn.foreground, bold: true)
+            }
             if s.status.len() > 0 {
                 v.text(" ${s.status} ", foreground: th.quiet.foreground, width: .Fill)
             } else {

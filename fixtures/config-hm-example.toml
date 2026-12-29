@@ -1,0 +1,2 @@
+home_profile_dirs = ["/home/u/.local/state/nix/profiles", "/nix/var/nix/profiles/per-user/u"]
+system_profile_dir = "/nix/var/nix/profiles"

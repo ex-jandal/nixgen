@@ -17,6 +17,7 @@ pub service NixBackend default NixBackend.Live {
     fn diff_closures(from_path: str, to_path: str) -> str fails { NixError };
     fn gc_roots() -> Vec<nixgen.model.GcRoot> fails { NixError };
     fn why_depends(root_path: str, dependency: str) -> str fails { NixError };
+    fn config() -> nixgen.model.Config fails { NixError };
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -153,6 +154,44 @@ priv fn format_modified(ts: std.time.Timestamp) -> str needs { std.sys.Clock } {
         std.sys.IoError { .. } => std.time.utc(ts),
     }
     std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+}
+
+/// Picks the config file path from `NIXGEN_CONFIG`, `XDG_CONFIG_HOME`, and `HOME`.
+pub fn config_path_from(override_path: str, xdg: str, home: str) -> Option<str> {
+    if override_path.trim().len() > 0 { return .Some(override_path.trim().clone()) }
+    if xdg.trim().len() > 0 {
+        return .Some(std.path.join(std.path.join(xdg.trim(), "nixgen"), "config.toml"))
+    }
+    if home.trim().len() > 0 {
+        return .Some(std.path.join(std.path.join(std.path.join(home.trim(), ".config"), "nixgen"), "config.toml"))
+    }
+    .None
+}
+
+pub fn config_path() -> Option<str> needs { std.sys.Env } {
+    config_path_from(
+        std.sys.Env.var("NIXGEN_CONFIG") ?? "",
+        std.sys.Env.var("XDG_CONFIG_HOME") ?? "",
+        std.sys.Env.var("HOME") ?? "",
+    )
+}
+
+/// Loads the optional user config. Missing file means defaults; malformed config returns
+/// defaults plus a clear error string for the UI.
+pub fn load_config() -> (nixgen.model.Config, str) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = config_path() else { return (nixgen.model.default_config(), "") }
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !present { return (nixgen.model.default_config(), "") }
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        let (cfg, err) = nixgen.model.parse_config(text)
+        if err.len() > 0 { (cfg, "Invalid config at ${path}: ${err}") } else { (cfg, "") }
+    } catch {
+        std.sys.IoError { .. } => (nixgen.model.default_config(), "Cannot read config at ${path}"),
+        std.Malformed { .. } => (nixgen.model.default_config(), "Config at ${path} is not valid UTF-8"),
+    }
 }
 
 /// Candidate Home Manager profile directories, primary first.
@@ -300,9 +339,11 @@ pub fn fetch_gc_roots() -> Vec<nixgen.model.GcRoot> needs { std.sys.Fs } {
 
 pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError } {
+        let (cfg, cfg_err) = load_config()
+        if cfg_err.len() > 0 { fail NixError { message: cfg_err } }
         match kind {
             .System => {
-                let dir = "/nix/var/nix/profiles"
+                let dir = cfg.system_profile_dir
                 let .Some(_entries) = list_opt(dir) else {
                     fail NixError { message: "Cannot read system generations at $dir" }
                 }
@@ -316,7 +357,10 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
                 nixgen.model.apply_markers(move raw, current, booted)
             },
             .Home => {
-                let dirs = home_profile_dirs()
+                let dirs = if cfg.home_profile_dirs.len() > 0 { cfg.home_profile_dirs.clone() } else { home_profile_dirs() }
+                if dirs.len() == 0 {
+                    fail NixError { message: "No Home Manager profile directories configured (set home_profile_dirs or HOME/USER)" }
+                }
                 let found_dir = ""
                 let found_gens = Vec.new<nixgen.model.Generation>()
                 for d in dirs {
@@ -358,5 +402,11 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
 
     fn why_depends(root_path: str, dependency: str) -> str fails { NixError } {
         fetch_why_depends(root_path, dependency)?
+    }
+
+    fn config() -> nixgen.model.Config fails { NixError } {
+        let (cfg, err) = load_config()
+        if err.len() > 0 { fail NixError { message: err } }
+        cfg
     }
 }

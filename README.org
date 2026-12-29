@@ -1,0 +1,241 @@
+#+title: nixgen — read-only Nix generation explorer
+#+author: nix-generation-explorer
+#+startup: overview
+
+* Overview
+
+=nixgen= is a terminal UI written in [[https://github.com/grisetio/blood][Blood]] for exploring NixOS
+and Home Manager generations. It is deliberately read-only: it never deletes generations, runs the
+garbage collector, switches profiles, edits Nix state, or requires root.
+
+It shows the generation list with closure sizes, compares two closures, enumerates GC roots,
+explains dependency chains with =nix why-depends=, and supports fuzzy search over generations.
+
+* Features
+
+- *Generations* — System and Home Manager tabs, newest first, with date, current/booted markers,
+  store path, and closure size.
+- *Closure sizes* — loaded in the background through =nix path-info --json -r -s -S=; cached once
+  per store path and shared across generations, tabs, and reloads.
+- *Comparison* — press =c= to compare the selected generation with the newest one (or the two
+  newest when the newest is selected), or mark a generation with =Space= to compare it against the
+  selected one. Differences come from =nix store diff-closures=, with added, removed, and changed
+  packages highlighted and a signed closure-size delta.
+- *Fuzzy search* — press =/=, type a query, and filter the active tab live. Generation number,
+  kind, date, markers, and store path are searchable.
+- *GC roots* — press =R= for a read-only filesystem walk of =/nix/var/nix/gcroots= grouped by
+  System, Home, Profile, Devenv, and Other; dangling roots are marked explicitly.
+- *Why-depends* — from a generation or a GC root, press =w=, enter a store path or package, and
+  inspect the =nix why-depends= tree. Missing dependencies and command errors are shown clearly.
+- *Config* — optional TOML file overrides profile directories; invalid configuration displays a
+  clear error instead of crashing.
+- *Home Manager module* — exposes =homeManagerModules.default= installs the package and writes the
+  config file.
+
+* Read-only guarantees
+
+- Generation profiles and links are only read, never modified.
+- GC roots are enumerated by reading =/nix/var/nix/gcroots= with filesystem calls. =nix-store --gc
+  --print-roots= is intentionally not used because it can remove stale root links and temporary
+  root files as a side effect.
+- External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
+  =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
+- =nixgen= does not invoke =nix-env --delete-generations=, =nix-collect-garbage=, =nixos-rebuild=,
+  =home-manager=, or any command requiring elevated privileges.
+
+* Requirements
+
+- Linux or another Unix with Blood runtime support.
+- Nix installed and =nix= on =PATH= for closure sizes, comparisons, and why-depends.
+- The =nix-command= experimental feature enabled for those Nix subcommands. If disabled, =nixgen=
+  stays usable for listing generations, fuzzy search, and GC roots, and shows the Nix error for
+  features that need it.
+- Optional: Home Manager profile links under the standard locations or directories configured in
+  the config file.
+
+* Install and run
+
+From this flake:
+
+#+begin_src sh
+nix run .#                 # run the TUI
+nix build .#               # build ./result/bin/nixgen
+nix develop -c blood test  # run tests with the pinned toolchain
+nix flake check            # build/lint/test check
+#+end_src
+
+Or add the flake input and package to a NixOS/Home Manager configuration:
+
+#+begin_src nix
+{
+  inputs.nixgen.url = "path:/path/to/nix-generation-explorer";
+  # ...
+}
+#+end_src
+
+* Home Manager module
+
+The flake exports =homeManagerModules.default=.
+
+#+begin_src nix
+{
+  imports = [ inputs.nixgen.homeManagerModules.default ];
+
+  programs.nixgen = {
+    enable = true;
+    # Optional overrides:
+    # package = inputs.nixgen.packages.${pkgs.stdenv.hostPlatform.system}.default;
+    # systemProfileDir = "/nix/var/nix/profiles";
+    # homeProfileDirs = [
+    #   "${config.home.homeDirectory}/.local/state/nix/profiles"
+    #   "/nix/var/nix/profiles/per-user/${config.home.username}"
+    # ];
+  };
+}
+#+end_src
+
+Enabling the module installs =nixgen= into =home.packages= and writes
+=$XDG_CONFIG_HOME/nixgen/config.toml= (normally =~/.config/nixgen/config.toml=) with the selected
+profile directories.
+
+* Key bindings
+
+** Generation list
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move selection down / up                                      |
+| =Down= / =Up=   | Move selection down / up                                      |
+| =Ctrl-D= / =Ctrl-U= | Half-page down / up                                      |
+| =g= =g= / =G=   | Jump to top / bottom                                          |
+| =Home= / =End=  | Jump to top / bottom                                          |
+| =h= / =l=       | Switch to System / Home tab                                   |
+| =1= / =2=       | Switch to System / Home tab                                   |
+| =Tab=           | Toggle System/Home tab                                        |
+| =/=             | Open fuzzy search prompt                                      |
+| =Enter=         | Keep search filter (in search prompt) or compare              |
+| =Esc=           | Cancel prompt or clear active search filter                   |
+| =Space=         | Mark/unmark the selected generation for comparison            |
+| =c=             | Open comparison view                                          |
+| =w=             | Why-depends prompt for the selected generation                |
+| =R=             | Open GC roots view                                            |
+| =r=             | Reload generations, config, and sizes                         |
+| =q=             | Quit                                                          |
+
+** Comparison view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Scroll diff lines                                             |
+| =Ctrl-D= / =Ctrl-U= | Half-page scroll                                          |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =r=             | Retry the diff query                                          |
+| =Esc= / =c=     | Return to the generation list                                 |
+| =q=             | Quit                                                          |
+
+** GC roots view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move root selection                                           |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =w=             | Why-depends prompt for a non-dangling selected root           |
+| =r=             | Reload GC roots                                               |
+| =Esc= / =Left=  | Return to the generation list                                 |
+| =q=             | Quit                                                          |
+
+** Why-depends view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Scroll output                                                 |
+| =Ctrl-D= / =Ctrl-U= | Half-page scroll                                          |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =r=             | Retry the why-depends query                                   |
+| =Esc= / =c=     | Return to the previous view                                   |
+| =q=             | Quit                                                          |
+
+** Search / Why prompts
+
+Typing appends text; =Backspace= deletes a character; =Ctrl-U= clears the field; =Enter= submits
+(or keeps the search filter); =Esc= cancels. In the search prompt, matches update live.
+
+* Configuration
+
+=nixgen= looks for a TOML config file in this order:
+
+1. =$NIXGEN_CONFIG= (explicit file path)
+2. =$XDG_CONFIG_HOME/nixgen/config.toml=
+3. =$HOME/.config/nixgen/config.toml=
+
+A missing file is fine and means defaults. An unreadable or malformed file shows a config error in
+the generation panel, with =r= to reload after fixing it.
+
+#+begin_src toml
+# Directory containing system-N-link symlinks.
+system_profile_dir = "/nix/var/nix/profiles"
+
+# Candidate Home Manager profile directories, checked in order.
+# If omitted, nixgen checks:
+#   $HOME/.local/state/nix/profiles
+#   /nix/var/nix/profiles/per-user/$USER
+home_profile_dirs = [
+  "/home/me/.local/state/nix/profiles",
+  "/nix/var/nix/profiles/per-user/me",
+]
+#+end_src
+
+Unknown keys and wrong value types are reported as config errors. The Home Manager module generates
+this exact format; see =fixtures/config-hm-example.toml=.
+
+* Error handling and limitations
+
+- Missing Home Manager profile directories produce a clear message; the System tab remains usable.
+- A disabled =nix-command= experimental feature produces the underlying Nix error for closure
+  sizes, comparisons, and why-depends. Listing, fuzzy search, and GC roots still work.
+- Unreadable or dangling profile/root paths never panic; they are shown as errors, skipped, or
+  labeled =dangling=.
+- Closure sizes are queried per unique generation store path. Large closures can take a few seconds;
+  pending cells show =…= until the background worker finishes.
+- GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
+  non-link state are not enumerated.
+- Search is fuzzy over the generation's displayed metadata (number, kind, date, markers, store
+  path), not over package contents.
+
+* Project layout
+
+| File | Purpose |
+|------+---------|
+| =model.blood= | Pure model/parsing/matching: generations, sizes, diff lines, GC roots, why-output, fuzzy search, config TOML |
+| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, GC root walk, config file loading |
+| =ui.blood= | TUI state, key handling, background worker entry points, Melange Dark rendering |
+| =main.blood= | TUI runtime, channels, scoped background workers |
+| =model_tests.blood=, =nix_tests.blood=, =ui_tests.blood= | Unit and UI tests |
+| =fixtures/= | Real outputs from the host's Nix 2.35.6 and Home Manager-generated config examples |
+
+* Development
+
+#+begin_src sh
+blood check
+blood lint
+blood test
+nix flake check
+#+end_src
+
+Tests do not run Nix against the host for feature behavior: parsing, diff classification, GC-root
+classification, fuzzy search, config parsing, argv construction, cache deduplication, and UI state
+transitions are tested with real saved fixtures and in-memory state. PTY smoke checks exercise the
+real Nix integration.
+
+Fixtures currently include:
+
+- =fixtures/system-profiles.tsv=, =fixtures/profile-links.txt=, =fixtures/nix-version.txt=
+- =fixtures/path-info-libunistring.json=, =fixtures/path-info-libunistring-format2.json=,
+  =fixtures/path-info-system-root.json=
+- =fixtures/store-diff-592-603.txt=, =fixtures/store-diff-602-603.txt=, =fixtures/store-diff-same.txt=
+- =fixtures/why-depends-system-bash.txt=, =fixtures/why-depends-not-dep.txt=
+- =fixtures/config-hm-example.toml=

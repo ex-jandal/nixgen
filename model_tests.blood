@@ -201,3 +201,85 @@ test "parses real why-depends fixtures and strips ANSI" {
         assert none_lines[0] == "'/nix/store/0gsysidq7fpy75knf625xxjdnr50fy2n-nixos-system-nixos-27.05.20261201.c555305' does not depend on '/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2'"
     }
 }
+
+test "fuzzy searches real fixture generations" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/system-profiles.tsv")?
+        let gens = apply_markers(parse_profile_tsv(.System, "/nix/var/nix/profiles", text), .Some(603), .None)
+        let all = search_generations("", gens.view_of())
+        assert all.len() == 12
+        assert all[0] == 0u64 && all[11] == 11u64
+        let hits = search_generations("603", gens.view_of())
+        assert hits.len() > 0 && hits[0] == 0u64
+        let anchored = search_generations("^603", gens.view_of())
+        assert anchored.len() == 1 && anchored[0] == 0u64
+        let by_path = search_generations("0gsysidq", gens.view_of())
+        assert by_path.len() == 1 && by_path[0] == 0u64
+        let none = search_generations("zzzz-no-match", gens.view_of())
+        assert none.len() == 0
+        let current_hits = search_generations("current", gens.view_of())
+        assert current_hits.len() == 1 && current_hits[0] == 0u64
+    }
+}
+
+test "fuzzy search favors exact generation number and supports multi-term" {
+    let gens: Vec<Generation> = [
+        Generation { kind: .System, number: 602, link_path: "l", store_path: "/nix/store/abc-system", date: "2026-12-29 12:10", current: false },
+        Generation { kind: .System, number: 603, link_path: "l", store_path: "/nix/store/def-system", date: "2026-12-29 12:10", current: true },
+        Generation { kind: .System, number: 591, link_path: "l", store_path: "/nix/store/ghi-system", date: "2026-11-01 09:00", current: false },
+    ]
+    let hits = search_generations("603", gens.view_of())
+    assert hits.len() > 0 && hits[0] == 1u64
+    let anchored = search_generations("^603", gens.view_of())
+    assert anchored.len() == 1 && anchored[0] == 1u64
+    let hits2 = search_generations("system '602", gens.view_of())
+    assert hits2.len() == 1 && hits2[0] == 0u64
+    let hits3 = search_generations("current", gens.view_of())
+    assert hits3.len() == 1 && hits3[0] == 1u64
+}
+
+test "parses valid config TOML" {
+    let text = "system_profile_dir = \"/custom/system\"\nhome_profile_dirs = [\"/custom/home\", \"/alt/home\"]\n"
+    let (cfg, err) = parse_config(text)
+    assert err == ""
+    assert cfg.system_profile_dir == "/custom/system"
+    assert cfg.home_profile_dirs.len() == 2
+    assert cfg.home_profile_dirs[0] == "/custom/home"
+    assert cfg.home_profile_dirs[1] == "/alt/home"
+}
+
+test "empty config uses defaults" {
+    let (cfg, err) = parse_config("")
+    assert err == ""
+    assert cfg.system_profile_dir == "/nix/var/nix/profiles"
+    assert cfg.home_profile_dirs.len() == 0
+}
+
+test "invalid config yields defaults with clear error" {
+    let (cfg, err) = parse_config("system_profile_dir = [\n")
+    assert err.len() > 0
+    assert err.contains("TOML error at line")
+    assert cfg.system_profile_dir == "/nix/var/nix/profiles"
+    let (cfg2, err2) = parse_config("system_profile_dir = 3\n")
+    assert err2 == "system_profile_dir must be a string"
+    assert cfg2.system_profile_dir == "/nix/var/nix/profiles"
+    let (cfg3, err3) = parse_config("home_profile_dirs = [\"/a\", 4]\n")
+    assert err3 == "home_profile_dirs must be an array of non-empty strings"
+    assert cfg3.home_profile_dirs.len() == 0
+    let (_, err4) = parse_config("unknown_key = true\n")
+    assert err4 == "unknown config key: unknown_key"
+    let (_, err5) = parse_config("-bad\n")
+    assert err5.len() > 0
+}
+
+test "parses Home Manager module generated config fixture" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/config-hm-example.toml")?
+        let (cfg, err) = parse_config(text)
+        assert err == ""
+        assert cfg.system_profile_dir == "/nix/var/nix/profiles"
+        assert cfg.home_profile_dirs.len() == 2
+        assert cfg.home_profile_dirs[0] == "/home/u/.local/state/nix/profiles"
+        assert cfg.home_profile_dirs[1] == "/nix/var/nix/profiles/per-user/u"
+    }
+}

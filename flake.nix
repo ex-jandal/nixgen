@@ -32,5 +32,47 @@
     devShells = forAllSystems (system: {
       default = blood-nix.lib.${system}.mkDevShell {src = ./.;};
     });
+
+    homeManagerModules.default = {config, lib, pkgs, ...}: let
+      cfg = config.programs.nixgen;
+      toml = pkgs.formats.toml {};
+    in {
+      options.programs.nixgen = {
+        enable = lib.mkEnableOption "nixgen, a read-only Nix generation explorer TUI";
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          defaultText = lib.literalMD "the nixgen package from this flake";
+          description = "The nixgen package to install.";
+        };
+        systemProfileDir = lib.mkOption {
+          type = lib.types.str;
+          default = "/nix/var/nix/profiles";
+          description = "Directory containing system generation links.";
+        };
+        homeProfileDirs = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [
+            "${config.home.homeDirectory}/.local/state/nix/profiles"
+            "/nix/var/nix/profiles/per-user/${config.home.username}"
+          ];
+          defaultText = lib.literalExpression ''
+            [
+              "''${config.home.homeDirectory}/.local/state/nix/profiles"
+              "/nix/var/nix/profiles/per-user/''${config.home.username}"
+            ]
+          '';
+          description = "Candidate directories for Home Manager generation links, checked in order.";
+        };
+      };
+
+      config = lib.mkIf cfg.enable {
+        home.packages = [cfg.package];
+        xdg.configFile."nixgen/config.toml".source = toml.generate "nixgen-config.toml" {
+          system_profile_dir = cfg.systemProfileDir;
+          home_profile_dirs = cfg.homeProfileDirs;
+        };
+      };
+    };
   };
 }

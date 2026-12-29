@@ -420,3 +420,96 @@ pub fn parse_why_output(text: str) -> Vec<str> {
     }
     out
 }
+
+/// Fuzzy-match generations for the active tab.
+/// Returns indices into `gens`, best match first; an empty query keeps original order.
+pub fn search_generations(query: str, gens: [Generation]) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(gens.len())
+    let q = query.trim()
+    if q.len() == 0 {
+        for i in 0..gens.len() { out.push(i) }
+        return out
+    }
+    let lines = Vec.with_capacity<str>(gens.len())
+    for g in gens {
+        let flags = markers(g)
+        lines.push("${g.number}  ${g.kind.label()} ${g.date} ${flags} ${g.store_path}")
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
+    for r in ranked { out.push(r.index) }
+    out
+}
+
+/// User configuration loaded from an optional TOML file.
+@derive(Eq, Show)
+pub struct Config {
+    pub system_profile_dir: str
+    pub home_profile_dirs: Vec<str>
+}
+
+pub fn default_config() -> Config {
+    Config {
+        system_profile_dir: "/nix/var/nix/profiles"
+        home_profile_dirs: Vec.new<str>()
+    }
+}
+
+/// Parses optional config TOML. Returns the effective config (defaults on error)
+/// and a human-readable error string (empty when valid).
+pub fn parse_config(text: str) -> (Config, str) {
+    let cfg = default_config()
+    let error = ""
+    try {
+        let root = toml.parse(text)?
+        let .Table { entries } = root else {
+            return (cfg, "config root must be a table")
+        }
+        for entry in entries {
+            if entry.key == "system_profile_dir" {
+                match entry.value {
+                    .Str { v } => {
+                        if v.trim().len() == 0 {
+                            if error.len() == 0 { error = "system_profile_dir must not be empty" }
+                        } else {
+                            cfg.system_profile_dir = v.trim().clone()
+                        }
+                    },
+                    _ => if error.len() == 0 { error = "system_profile_dir must be a string" },
+                }
+            } else if entry.key == "home_profile_dirs" {
+                match entry.value {
+                    .Array { items } => {
+                        let dirs = Vec.with_capacity<str>(items.len())
+                        let bad = false
+                        for item in items {
+                            match item {
+                                .Str { v } => {
+                                    if v.trim().len() == 0 {
+                                        bad = true
+                                    } else {
+                                        dirs.push(v.trim().clone())
+                                    }
+                                },
+                                _ => bad = true,
+                            }
+                        }
+                        if bad {
+                            if error.len() == 0 { error = "home_profile_dirs must be an array of non-empty strings" }
+                        } else {
+                            cfg.home_profile_dirs = dirs
+                        }
+                    },
+                    _ => if error.len() == 0 { error = "home_profile_dirs must be an array of strings" },
+                }
+            } else {
+                if error.len() == 0 { error = "unknown config key: ${entry.key}" }
+            }
+        }
+    } catch {
+        toml.Error { line, col, msg, .. } => {
+            error = "TOML error at line ${line}, column ${col}: ${msg}"
+        },
+    }
+    (cfg, error)
+}

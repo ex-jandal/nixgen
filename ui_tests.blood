@@ -518,3 +518,147 @@ test "why view scroll keys clamp" {
         assert st.why.scroll == 0u64
     }
 }
+
+test "search prompt filters list live and keeps filter on enter" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        assert st.mode is .Insert
+        assert st.prompt_kind is .Search
+        let app = tui.TestApp.new<Msg>(100, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains(" / ")
+        assert app.contains("Enter keep  Esc cancel")
+        for c in "^602".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        assert st.search == "^602"
+        assert active_len(st) == 1u64
+        assert active_generation(st, 0).number == 602u64
+        let app2 = tui.TestApp.new<Msg>(100, 24)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("hash602")
+        assert !app2.contains("hash603")
+        assert app2.contains("/^602")
+        assert app2.contains("1/2 gens")
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        assert st.mode is .Normal
+        assert st.prompt_kind is .None
+        assert st.input == ""
+        assert st.search == "^602"
+        assert active_len(st) == 1u64
+    }
+}
+
+test "search escape cancels edit and normal escape clears filter" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        let _ = handle_key(mut st, '6', 0)
+        let _ = handle_key(mut st, '0', 0)
+        let _ = handle_key(mut st, '3', 0)
+        assert st.search == "603"
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.mode is .Normal
+        assert st.search == ""
+        assert active_len(st) == 2u64
+        let _ = handle_key(mut st, slash, 0)
+        for c in "^603".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        assert active_len(st) == 1u64
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.search == ""
+        assert active_len(st) == 2u64
+    }
+}
+
+test "search editing updates after backspace and ctrl-u" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "^602".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        let _ = handle_key(mut st, terminal.KEY_BACKSPACE, 0)
+        assert st.input == "^60"
+        let _ = handle_key(mut st, 'u', terminal.MOD_CTRL)
+        assert st.input == ""
+        assert st.search == ""
+        assert active_len(st) == 2u64
+    }
+}
+
+test "search persists across tabs and shows empty match message" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "^603".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        assert active_len(st) == 1u64
+        let l: u32 = 'l'
+        let _ = handle_key(mut st, l, 0)
+        assert st.tab is .Home
+        assert st.search == "^603"
+        assert active_len(st) == 0u64
+        let app = tui.TestApp.new<Msg>(100, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("No generations match")
+        assert app.contains("0/1 gens")
+        let h: u32 = 'h'
+        let _ = handle_key(mut st, h, 0)
+        assert st.tab is .System
+        assert active_len(st) == 1u64
+        assert active_generation(st, 0).number == 603u64
+    }
+}
+
+test "search selection drives mark, compare and why prompts" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, false))
+        st.system.push(sample_generation(.System, 602, false, false))
+        st.system.push(sample_generation(.System, 601, false, false))
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "^601".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        let _ = handle_key(mut st, terminal.KEY_ENTER, 0)
+        let space: u32 = ' '
+        let _ = handle_key(mut st, space, 0)
+        assert st.mark_number == .Some(601u64)
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.mode is .Insert
+        assert st.prompt_root == "/nix/store/hash601-nixos-system"
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        assert st.status == "Need at least two generations to compare"
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.search == ""
+        assert active_len(st) == 3u64
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .Compare
+        assert st.compare.from_number == 601u64
+        assert st.compare.to_number == 603u64
+    }
+}
+
+test "draws clear config error instead of generations" {
+    let st = State.new()
+    st.config_error = "Invalid config at /tmp/bad.toml: TOML error at line 1, column 1: bad"
+    let app = tui.TestApp.new<Msg>(100, 24)
+    app.draw { mut v => draw(mut st, mut v) }
+    assert app.contains("Invalid config at /tmp/bad.toml")
+    assert app.contains("TOML error at line 1")
+    assert app.contains("/ to search")
+}
