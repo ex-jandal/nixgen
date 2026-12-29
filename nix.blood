@@ -20,6 +20,8 @@ pub service NixBackend default NixBackend.Live {
     fn config() -> nixgen.model.Config fails { NixError };
     fn devenv_overview(project_root: str) -> nixgen.model.DevenvOverview fails { NixError };
     fn system_overview(store_path: str) -> nixgen.model.SystemOverview fails { NixError };
+    fn home_overview(store_path: str) -> nixgen.model.HomeOverview fails { NixError };
+    fn unit_detail(system_store_path: str, unit_name: str) -> nixgen.model.UnitDetail fails { NixError };
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -420,11 +422,11 @@ priv fn trimmed_text_opt(path: str) -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn collect_system_packages(system_path: str) -> (u64, Vec<nixgen.model.SystemPackage>) needs { std.sys.Fs } {
+priv fn collect_profile_packages(profile_dir: str, fallback_name: str) -> (u64, Vec<nixgen.model.SystemPackage>) needs { std.sys.Fs } {
     let out = Vec.new<nixgen.model.SystemPackage>()
     let command_count = 0u64
-    if system_path.len() == 0 { return (command_count, out) }
-    let bin_dir = std.path.join(system_path, "bin")
+    if profile_dir.len() == 0 { return (command_count, out) }
+    let bin_dir = std.path.join(profile_dir, "bin")
     let .Some(entries) = list_opt(bin_dir) else { return (command_count, out) }
     for e in entries {
         let command_name = e.name
@@ -432,7 +434,6 @@ priv fn collect_system_packages(system_path: str) -> (u64, Vec<nixgen.model.Syst
         let target = read_link_opt(std.path.join(bin_dir, command_name)) ?? ""
         command_count = command_count + 1
         let root = nixgen.model.store_root(target)
-        let package_name = if root.len() > 0 { nixgen.model.store_package_name(target) } else { "system-path" }
         let found = for i in 0..out.len() {
             if out[i].path == root {
                 out[i].commands = out[i].commands + 1
@@ -442,7 +443,8 @@ priv fn collect_system_packages(system_path: str) -> (u64, Vec<nixgen.model.Syst
             false
         }
         if !found {
-            let path = if root.len() > 0 { root } else { system_path.clone() }
+            let package_name = if root.len() > 0 { nixgen.model.store_package_name(target) } else { fallback_name.clone() }
+            let path = if root.len() > 0 { root } else { profile_dir.clone() }
             out.push(nixgen.model.SystemPackage { name: package_name, commands: 1u64, path })
         }
     }
@@ -453,10 +455,15 @@ priv fn collect_system_packages(system_path: str) -> (u64, Vec<nixgen.model.Syst
 priv fn add_system_unit(mut units: Vec<nixgen.model.SystemUnit>, name: str, target: str) {
     for i in 0..units.len() {
         if units[i].name == name {
+            if target.len() == 0 { return }
             for part in units[i].wanted_by.split(", ") {
                 if part == target { return }
             }
-            units[i].wanted_by = "${units[i].wanted_by}, ${target}"
+            if units[i].wanted_by.len() == 0 {
+                units[i].wanted_by = target.clone()
+            } else {
+                units[i].wanted_by = "${units[i].wanted_by}, ${target}"
+            }
             return
         }
     }
@@ -467,10 +474,9 @@ priv fn add_system_unit(mut units: Vec<nixgen.model.SystemUnit>, name: str, targ
     })
 }
 
-priv fn collect_system_units(etc_path: str) -> Vec<nixgen.model.SystemUnit> needs { std.sys.Fs } {
+priv fn collect_wanted_units(systemd_dir: str) -> Vec<nixgen.model.SystemUnit> needs { std.sys.Fs } {
     let out = Vec.new<nixgen.model.SystemUnit>()
-    if etc_path.len() == 0 { return out }
-    let systemd_dir = std.path.join(std.path.join(etc_path, "systemd"), "system")
+    if systemd_dir.len() == 0 { return out }
     let .Some(entries) = list_opt(systemd_dir) else { return out }
     for e in entries {
         let dir_name = e.name
@@ -485,6 +491,55 @@ priv fn collect_system_units(etc_path: str) -> Vec<nixgen.model.SystemUnit> need
         }
     }
     nixgen.model.sort_system_units(mut out)
+    out
+}
+
+priv fn collect_system_units(etc_path: str) -> Vec<nixgen.model.SystemUnit> needs { std.sys.Fs } {
+    if etc_path.len() == 0 { return Vec.new<nixgen.model.SystemUnit>() }
+    let systemd_dir = std.path.join(std.path.join(etc_path, "systemd"), "system")
+    collect_wanted_units(systemd_dir)
+}
+
+priv fn collect_home_units(home_files: str) -> Vec<nixgen.model.SystemUnit> needs { std.sys.Fs } {
+    if home_files.len() == 0 { return Vec.new<nixgen.model.SystemUnit>() }
+    let user_dir = std.path.join(std.path.join(std.path.join(home_files, ".config"), "systemd"), "user")
+    let out = collect_wanted_units(user_dir)
+    let .Some(entries) = list_opt(user_dir) else { return out }
+    for e in entries {
+        let name = e.name
+        if name.len() == 0 || name.starts_with(".") || name.ends_with(".wants") || !name.contains(".") { continue }
+        let p = std.path.join(user_dir, name)
+        match list_opt(p) {
+            .Some(_) => (),
+            .None => add_system_unit(mut out, name, ""),
+        }
+    }
+    nixgen.model.sort_system_units(mut out)
+    out
+}
+
+priv fn collect_system_specialisations(store_path: str) -> Vec<nixgen.model.SystemSpecialisation> needs { std.sys.Fs } {
+    let out = Vec.new<nixgen.model.SystemSpecialisation>()
+    let spec_dir = std.path.join(store_path, "specialisation")
+    let .Some(entries) = list_opt(spec_dir) else { return out }
+    for e in entries {
+        let name = e.name
+        if name.len() == 0 || name.starts_with(".") { continue }
+        let link = std.path.join(spec_dir, name)
+        let target = resolve_opt(link) ?? read_link_opt(link) ?? ""
+        let boot_path = if target.len() > 0 {
+            std.path.join(target, "boot.json")
+        } else {
+            std.path.join(link, "boot.json")
+        }
+        let label = match text_opt(boot_path) {
+            .Some(text) => nixgen.model.parse_boot_label(text),
+            .None => "",
+        }
+        let path = if target.len() > 0 { target } else { link }
+        out.push(nixgen.model.SystemSpecialisation { name: name.clone(), path, label })
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
     out
 }
 
@@ -517,8 +572,13 @@ pub fn fetch_system_overview(store_path: str) -> nixgen.model.SystemOverview nee
     let firmware_link = std.path.join(store_path, "firmware")
     let firmware_path = resolve_opt(firmware_link) ?? read_link_opt(firmware_link) ?? ""
     let init_path = std.path.join(store_path, "init")
-    let (command_count, packages) = collect_system_packages(system_path)
+    let (command_count, packages) = collect_profile_packages(system_path, "system-path")
     let units = collect_system_units(etc_path)
+    let boot_label = match text_opt(std.path.join(store_path, "boot.json")) {
+        .Some(text) => nixgen.model.parse_boot_label(text),
+        .None => "",
+    }
+    let specialisations = collect_system_specialisations(store_path)
     let profile_dirs = collect_profile_dirs(system_path)
     let env = if etc_path.len() > 0 {
         match text_opt(std.path.join(etc_path, "set-environment")) {
@@ -552,6 +612,8 @@ pub fn fetch_system_overview(store_path: str) -> nixgen.model.SystemOverview nee
         units
         env
         profile_dirs
+        boot_label
+        specialisations
     }
 }
 
@@ -615,6 +677,160 @@ pub fn fetch_devenv_overview(project_root: str) -> nixgen.model.DevenvOverview n
         profile_dirs
         roots
     }
+}
+
+priv fn home_user_from_manifest(files: [nixgen.model.HomeFile]) -> str {
+    let prefix = "/home/"
+    for f in files {
+        if f.target.starts_with(prefix) {
+            let rest = f.target[prefix.len()..]
+            let end = rest.len()
+            for i in 0..rest.len() {
+                if rest.byte(i) == 47u8 { end = i; break }
+            }
+            if end > 0 { return rest[..end].clone() }
+        }
+    }
+    ""
+}
+
+/// Collects read-only overview data from one Home Manager generation store path.
+pub fn fetch_home_overview(store_path: str) -> nixgen.model.HomeOverview needs { std.sys.Fs } fails { NixError } {
+    match stat_opt(store_path) {
+        .None => fail NixError { message: "Home Manager generation store path not found: ${store_path}" },
+        _ => (),
+    }
+    let home_path_link = std.path.join(store_path, "home-path")
+    let home_path = resolve_opt(home_path_link) ?? read_link_opt(home_path_link) ?? ""
+    let home_files_link = std.path.join(store_path, "home-files")
+    let home_files_path = resolve_opt(home_files_link) ?? read_link_opt(home_files_link) ?? ""
+    let (command_count, packages) = collect_profile_packages(home_path, "home-path")
+    let profile_dirs = collect_profile_dirs(home_path)
+    let units = collect_home_units(home_files_path)
+    let env_vars = Vec.new<nixgen.model.DevenvEnvVar>()
+    if home_path.len() > 0 {
+        let session_path = std.path.join(std.path.join(std.path.join(home_path, "etc"), "profile.d"), "hm-session-vars.sh")
+        match text_opt(session_path) {
+            .Some(text) => {
+                for v in nixgen.model.parse_hm_session_vars(text) { env_vars.push(v.clone()) }
+            },
+            .None => (),
+        }
+    }
+    nixgen.model.sort_devenv_env(mut env_vars)
+    let files = match text_opt(std.path.join(store_path, "putter.json")) {
+        .Some(text) => {
+            let manifest = nixgen.model.parse_home_manifest(text)
+            nixgen.model.sort_home_files(mut manifest)
+            manifest
+        },
+        .None => Vec.new<nixgen.model.HomeFile>(),
+    }
+    let user = home_user_from_manifest(files)
+    nixgen.model.HomeOverview {
+        store_path: store_path.clone()
+        user
+        hm_version: trimmed_text_opt(std.path.join(store_path, "hm-version"))
+        gen_version: trimmed_text_opt(std.path.join(store_path, "gen-version"))
+        home_path
+        home_files_path
+        command_count
+        packages
+        units
+        env: env_vars
+        profile_dirs
+        files
+    }
+}
+
+priv fn find_home_manager_for_system(system_store: str) -> Option<nixgen.model.EmbeddedHomeManager> needs { std.sys.Fs } {
+    if system_store.len() == 0 { return .None }
+    let etc_link = std.path.join(system_store, "etc")
+    let etc_path = resolve_opt(etc_link) ?? read_link_opt(etc_link) ?? ""
+    if etc_path.len() == 0 { return .None }
+    let systemd_dir = std.path.join(std.path.join(etc_path, "systemd"), "system")
+    let .Some(entries) = list_opt(systemd_dir) else { return .None }
+    for e in entries {
+        let name = e.name
+        if !name.starts_with("home-manager-") || !name.ends_with(".service") { continue }
+        let unit_path = std.path.join(systemd_dir, name)
+        match text_opt(unit_path) {
+            .Some(text) => match nixgen.model.parse_home_manager_service(name, text) {
+                .Some(hm) => return .Some(hm),
+                .None => (),
+            },
+            .None => (),
+        }
+    }
+    .None
+}
+
+/// Discovers Home Manager generations embedded in NixOS system generations.
+pub fn fetch_embedded_home_generations(system_dir: str) -> Vec<nixgen.model.Generation> needs { std.sys.Fs, std.sys.Clock } {
+    let raw = load_from_dir(.System, system_dir)
+    if raw.len() == 0 { return Vec.new<nixgen.model.Generation>() }
+    let current_number = resolve_current_number(.System, std.path.join(system_dir, "system"), raw)
+    let current_system_store = ""
+    if current_number is .Some(n) {
+        for g in raw {
+            if g.number == n { current_system_store = g.store_path.clone(); break }
+        }
+    }
+    if current_system_store.len() == 0 {
+        let resolved = resolve_opt(std.path.join(system_dir, "system")) ?? ""
+        if resolved.len() > 0 { current_system_store = resolved }
+    }
+    let booted_system_store = read_link_opt("/run/current-system") ?? resolve_opt("/run/current-system") ?? ""
+    let current_hm_store = match find_home_manager_for_system(current_system_store) {
+        .Some(hm) => hm.store_path,
+        .None => "",
+    }
+    let booted_hm_store = match find_home_manager_for_system(booted_system_store) {
+        .Some(hm) => hm.store_path,
+        .None => "",
+    }
+    let out = Vec.new<nixgen.model.Generation>()
+    let seen = Vec.new<str>()
+    for g in raw {
+        let .Some(hm) = find_home_manager_for_system(g.store_path) else { continue }
+        if nixgen.model.has_path(seen.view_of(), hm.store_path) { continue }
+        seen.push(hm.store_path.clone())
+        let origin = "embedded ${hm.user}"
+        out.push(nixgen.model.Generation {
+            kind: .Home
+            number: g.number
+            link_path: g.link_path.clone()
+            store_path: hm.store_path.clone()
+            date: g.date.clone()
+            current: current_hm_store.len() > 0 && hm.store_path == current_hm_store
+            booted: booted_hm_store.len() > 0 && hm.store_path == booted_hm_store
+            origin
+        })
+    }
+    nixgen.model.sort_generations(mut out)
+    out
+}
+
+/// Reads a systemd unit file from a NixOS generation's etc tree.
+pub fn fetch_unit_detail(system_store_path: str, unit_name: str) -> nixgen.model.UnitDetail needs { std.sys.Fs } fails { NixError } {
+    match stat_opt(system_store_path) {
+        .None => fail NixError { message: "System generation store path not found: ${system_store_path}" },
+        _ => (),
+    }
+    let etc_link = std.path.join(system_store_path, "etc")
+    let etc_path = resolve_opt(etc_link) ?? read_link_opt(etc_link) ?? ""
+    let unit_dir = std.path.join(std.path.join(etc_path, "systemd"), "system")
+    let unit_path = std.path.join(unit_dir, unit_name)
+    let source_path = resolve_opt(unit_path) ?? read_link_opt(unit_path) ?? ""
+    let text = match text_opt(unit_path) {
+        .Some(t) => t,
+        .None => fail NixError { message: "Unit file not found: ${unit_path}" },
+    }
+    let detail = nixgen.model.parse_unit_file(text)
+    detail.unit_name = unit_name.clone()
+    detail.unit_path = unit_path
+    detail.source_path = source_path
+    detail
 }
 
 /// Walks `/nix/var/nix/gcroots` read-only and resolves each root symlink.
@@ -720,29 +936,40 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
             },
             .Home => {
                 let dirs = if cfg.home_profile_dirs.len() > 0 { cfg.home_profile_dirs.clone() } else { home_profile_dirs() }
-                if dirs.len() == 0 {
-                    fail NixError { message: "No Home Manager profile directories configured (set home_profile_dirs or HOME/USER)" }
-                }
+                let checked = std.text.join(dirs, " or ")
+                let readable_dir = ""
                 let found_dir = ""
                 let found_gens = Vec.new<nixgen.model.Generation>()
                 for d in dirs {
                     match list_opt(d) {
                         .Some(_entries) => {
+                            readable_dir = d.clone()
                             let gens = load_from_dir(kind, d)
-                            found_dir = d
-                            found_gens = gens
-                            break
+                            if gens.len() > 0 {
+                                found_dir = d.clone()
+                                found_gens = gens
+                                break
+                            }
                         },
                         .None => (),
                     }
                 }
-                if found_dir.len() == 0 {
-                    let checked = std.text.join(dirs, " or ")
-                    fail NixError { message: "Home Manager profiles not found (checked $checked)" }
+                if found_gens.len() > 0 {
+                    let current_link = std.path.join(found_dir, "home-manager")
+                    let current = resolve_current_number(kind, current_link, found_gens)
+                    nixgen.model.apply_markers(move found_gens, current, .None)
+                } else {
+                    let embedded = fetch_embedded_home_generations(cfg.system_profile_dir)
+                    if embedded.len() > 0 {
+                        embedded
+                    } else if dirs.len() == 0 {
+                        fail NixError { message: "No Home Manager profile directories configured (set home_profile_dirs or HOME/USER)" }
+                    } else if readable_dir.len() == 0 {
+                        fail NixError { message: "Home Manager profiles not found (checked $checked)" }
+                    } else {
+                        found_gens
+                    }
                 }
-                let current_link = std.path.join(found_dir, "home-manager")
-                let current = resolve_current_number(kind, current_link, found_gens)
-                nixgen.model.apply_markers(move found_gens, current, .None)
             },
             .Devenv => fetch_devenv_generations(),
         }
@@ -779,5 +1006,13 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
 
     fn system_overview(store_path: str) -> nixgen.model.SystemOverview fails { NixError } {
         fetch_system_overview(store_path)?
+    }
+
+    fn home_overview(store_path: str) -> nixgen.model.HomeOverview fails { NixError } {
+        fetch_home_overview(store_path)?
+    }
+
+    fn unit_detail(system_store_path: str, unit_name: str) -> nixgen.model.UnitDetail fails { NixError } {
+        fetch_unit_detail(system_store_path, unit_name)?
     }
 }

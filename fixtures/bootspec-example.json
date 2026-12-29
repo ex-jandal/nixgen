@@ -1,0 +1,34 @@
+{
+  "org.nixos.bootspec.v1": {
+    "init": "/nix/store/mnm771s3i7k3lqm1gpycmg2wxqpclyma-nixos-system-nixos-27.05.20261201.c555305/init",
+    "initrd": "/nix/store/ymy81jk2x1biwyv1iiqc7wk837c8z1cr-initrd-linux-zen-7.3.6/initrd",
+    "kernel": "/nix/store/b6j7z2i3bfyk8q9rdp0ls9693ddz6ql8-linux-zen-7.3.6/bzImage",
+    "kernelParams": [
+      "quiet",
+      "splash",
+      "rd.udev.log_level=3",
+      "sysv.enabled=0",
+      "psi=1",
+      "root=fstab",
+      "splash",
+      "loglevel=3",
+      "lsm=landlock,yama,bpf"
+    ],
+    "label": "NixOS Axolotl 27.05.20261201.c555305 (Linux 7.3.6-zen1)",
+    "system": "x86_64-linux",
+    "toplevel": "/nix/store/mnm771s3i7k3lqm1gpycmg2wxqpclyma-nixos-system-nixos-27.05.20261201.c555305"
+  },
+  "org.nixos.nixos-init.v1": {
+    "env_binary": "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12/bin/env",
+    "firmware": "/nix/store/dd7b105l4b59vg927l9nqiy56c70wj08-firmware/lib/firmware",
+    "modprobe_binary": "/nix/store/jm3d441gnpa4s4zs5yk331sr3ca7dm3h-kmod-31/bin/modprobe",
+    "nix_store_mount_opts": [
+      "x-initrd.mount",
+      "ro",
+      "nodev",
+      "nosuid"
+    ],
+    "sh_binary": "/nix/store/f2vx9dwv62pmwpz26nsv94kq5jb7b3gp-bash-interactive-5.3p20/bin/sh"
+  },
+  "org.nixos.specialisation.v1": {}
+}

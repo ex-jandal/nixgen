@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "state": {},
+  "files": [
+    {
+      "source": "/nix/store/aaa-home-manager-files/.config/fish/config.fish",
+      "target": "/home/abu_jandal/.config/fish/config.fish"
+    },
+    {
+      "source": "/nix/store/aaa-home-manager-files/.config/systemd/user/dms.service",
+      "target": "/home/abu_jandal/.config/systemd/user/dms.service"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+[Unit]
+After=network.target sshd-keygen.service
+Description=SSH Daemon
+Wants=sshd-keygen.service
+
+[Service]
+Environment="LOCALE_ARCHIVE=/nix/store/locale/lib/locale-archive"
+ExecStart=/nix/store/openssh/bin/sshd -D -f /etc/ssh/sshd_config
+KillMode=process
+Restart=always
+Type=notify-reload
+User=sshd
+
+[Install]
+WantedBy=multi-user.target

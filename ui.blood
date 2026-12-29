@@ -21,6 +21,8 @@ pub enum View {
     Help
     DevenvInfo
     SystemInfo
+    HomeInfo
+    UnitDetail
 }
 
 @derive(Copy, Eq, Show)
@@ -36,6 +38,7 @@ pub enum InfoRowKind {
     Root
     Meta
     Note
+    File
 }
 
 @derive(Eq, Show)
@@ -55,6 +58,7 @@ pub struct DevenvInfoView {
     pub error: str
     pub selected: u64
     pub scroll: u64
+    pub search: str
 }
 
 pub fn DevenvInfoView.new() -> DevenvInfoView {
@@ -65,6 +69,7 @@ pub fn DevenvInfoView.new() -> DevenvInfoView {
         error: ""
         selected: 0u64
         scroll: 0u64
+        search: ""
     }
 }
 
@@ -78,6 +83,7 @@ pub struct SystemInfoView {
     pub error: str
     pub selected: u64
     pub scroll: u64
+    pub search: str
 }
 
 pub fn SystemInfoView.new() -> SystemInfoView {
@@ -86,6 +92,55 @@ pub fn SystemInfoView.new() -> SystemInfoView {
         label: ""
         version: ""
         commands: 0u64
+        rows: Vec.new<DevenvInfoRow>()
+        error: ""
+        selected: 0u64
+        scroll: 0u64
+        search: ""
+    }
+}
+
+@derive(Eq, Show)
+pub struct HomeInfoView {
+    pub store_path: str
+    pub label: str
+    pub version: str
+    pub commands: u64
+    pub rows: Vec<DevenvInfoRow>
+    pub error: str
+    pub selected: u64
+    pub scroll: u64
+    pub search: str
+}
+
+pub fn HomeInfoView.new() -> HomeInfoView {
+    HomeInfoView {
+        store_path: ""
+        label: ""
+        version: ""
+        commands: 0u64
+        rows: Vec.new<DevenvInfoRow>()
+        error: ""
+        selected: 0u64
+        scroll: 0u64
+        search: ""
+    }
+}
+
+@derive(Eq, Show)
+pub struct UnitDetailView {
+    pub store_path: str
+    pub unit_name: str
+    pub rows: Vec<DevenvInfoRow>
+    pub error: str
+    pub selected: u64
+    pub scroll: u64
+}
+
+pub fn UnitDetailView.new() -> UnitDetailView {
+    UnitDetailView {
+        store_path: ""
+        unit_name: ""
         rows: Vec.new<DevenvInfoRow>()
         error: ""
         selected: 0u64
@@ -182,6 +237,7 @@ pub enum PromptKind {
     None
     Why
     Search
+    OverviewSearch
 }
 
 /// Whole-screen state owned by the TUI loop.
@@ -230,6 +286,9 @@ pub struct State {
     pub reclaim_scroll: u64
     pub devenv_info: DevenvInfoView
     pub system_info: SystemInfoView
+    pub home_info: HomeInfoView
+    pub unit_detail: UnitDetailView
+    pub info_search_prev: str
 }
 
 pub fn State.new() -> State {
@@ -278,6 +337,9 @@ pub fn State.new() -> State {
         reclaim_scroll: 0u64
         devenv_info: DevenvInfoView.new()
         system_info: SystemInfoView.new()
+        home_info: HomeInfoView.new()
+        unit_detail: UnitDetailView.new()
+        info_search_prev: ""
     }
 }
 
@@ -394,22 +456,79 @@ priv fn prompt_selected_root(mut s: State) {
     start_prompt(mut s, r.resolved_path, label)
 }
 
+priv fn current_overview_search(s: State) -> str {
+    match s.view {
+        .DevenvInfo => s.devenv_info.search.clone(),
+        .SystemInfo => s.system_info.search.clone(),
+        .HomeInfo => s.home_info.search.clone(),
+        _ => "",
+    }
+}
+
+priv fn set_overview_search(mut s: State, query: str, reset: bool) {
+    let q = query.trim().clone()
+    match s.view {
+        .DevenvInfo => {
+            s.devenv_info.search = q.clone()
+            if reset {
+                s.devenv_info.selected = 0u64
+                s.devenv_info.scroll = 0u64
+            }
+        },
+        .SystemInfo => {
+            s.system_info.search = q.clone()
+            if reset {
+                s.system_info.selected = 0u64
+                s.system_info.scroll = 0u64
+            }
+        },
+        .HomeInfo => {
+            s.home_info.search = q.clone()
+            if reset {
+                s.home_info.selected = 0u64
+                s.home_info.scroll = 0u64
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn open_overview_search(mut s: State) {
+    let current = current_overview_search(s)
+    s.info_search_prev = current.clone()
+    s.prompt_kind = .OverviewSearch
+    s.prompt_root = ""
+    s.prompt_label = "Search overview"
+    s.input = current
+    s.mode = .Insert
+    s.pending_g = false
+    s.status = ""
+}
+
 priv fn cancel_prompt(mut s: State) {
     let was_search = s.prompt_kind is .Search
+    let was_overview = s.prompt_kind is .OverviewSearch
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
     s.prompt_root = ""
     s.prompt_label = ""
     s.status = ""
-    if was_search {
+    if was_overview {
+        let prev = s.info_search_prev.clone()
+        set_overview_search(mut s, prev, true)
+        s.info_search_prev = ""
+    } else if was_search {
         s.search = s.search_prev.clone()
         update_matches(mut s, false)
     }
 }
 
 priv fn sync_prompt_edit(mut s: State) {
-    if s.prompt_kind is .Search {
+    if s.prompt_kind is .OverviewSearch {
+        let q = s.input.trim().clone()
+        set_overview_search(mut s, q, true)
+    } else if s.prompt_kind is .Search {
         s.search = s.input.trim().clone()
         update_matches(mut s, true)
     }
@@ -427,8 +546,14 @@ priv fn open_search(mut s: State) {
 }
 
 priv fn submit_search(mut s: State) {
-    s.search = s.input.trim().clone()
-    update_matches(mut s, false)
+    let was_overview = s.prompt_kind is .OverviewSearch
+    if was_overview {
+        let q = s.input.trim().clone()
+        set_overview_search(mut s, q, true)
+    } else {
+        s.search = s.input.trim().clone()
+        update_matches(mut s, false)
+    }
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
@@ -478,6 +603,27 @@ priv fn submit_prompt(mut s: State) {
     s.status = ""
 }
 
+priv fn start_overview_why(mut s: State, back: View, root_path: str, dependency: str, label: str) {
+    s.why_seq = s.why_seq + 1
+    let id = s.why_seq
+    s.why = WhyView {
+        id
+        back
+        root_path: root_path.clone()
+        dependency: dependency.clone()
+        label: label.clone()
+        loading: true
+        error: ""
+        lines: Vec.new<str>()
+        scroll: 0u64
+    }
+    s.why_outbox.push(WhyRequest { id, root_path: root_path.clone(), dependency: dependency.clone() })
+    s.mode = .Normal
+    s.pending_g = false
+    s.view = .Why
+    s.status = ""
+}
+
 priv fn retry_why(mut s: State) {
     if s.why.root_path.len() == 0 || s.why.dependency.len() == 0 { return }
     s.why_seq = s.why_seq + 1
@@ -501,7 +647,7 @@ priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         return .Redraw
     }
     if code == terminal.KEY_ENTER {
-        if s.prompt_kind is .Search {
+        if s.prompt_kind is .Search || s.prompt_kind is .OverviewSearch {
             submit_search(mut s)
         } else {
             submit_prompt(mut s)
@@ -1286,6 +1432,20 @@ priv fn selected_yank_path(s: State) -> Option<str> {
                 if row.path.len() > 0 { .Some(row.path.clone()) } else { .None }
             }
         },
+        .HomeInfo => {
+            let leaves = home_leaf_rows(s)
+            if s.home_info.selected >= leaves.len() { .None } else {
+                let row = s.home_info.rows[leaves[s.home_info.selected]]
+                if row.path.len() > 0 { .Some(row.path.clone()) } else { .None }
+            }
+        },
+        .UnitDetail => {
+            let leaves = unit_detail_leaf_rows(s)
+            if s.unit_detail.selected >= leaves.len() { .None } else {
+                let row = s.unit_detail.rows[leaves[s.unit_detail.selected]]
+                if row.path.len() > 0 { .Some(row.path.clone()) } else { .None }
+            }
+        },
         _ => .None,
     }
 }
@@ -1297,7 +1457,7 @@ priv fn yank_current(mut s: State) {
             s.status = "Yanked ${path}"
         },
         .None => {
-            if s.view is .List || s.view is .Roots || s.view is .Reclaim || s.view is .DevenvInfo || s.view is .SystemInfo {
+            if s.view is .List || s.view is .Roots || s.view is .Reclaim || s.view is .DevenvInfo || s.view is .SystemInfo || s.view is .HomeInfo || s.view is .UnitDetail {
                 s.status = "Nothing to yank"
             }
         },
@@ -1315,7 +1475,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  /                    fuzzy search the active tab")
     lines.push("  Space                mark generation for comparison")
     lines.push("  c / Enter            compare generation; on Devenv tab open environment overview")
-    lines.push("  o                    open the System overview for selected System generation")
+    lines.push("  o                    open overview for selected generation (System, Home, or Devenv)")
     lines.push("  w                    why-depends prompt for selected generation")
     lines.push("  R                    read-only GC roots view")
     lines.push("  e                    read-only reclaim estimate for old generations")
@@ -1330,21 +1490,46 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  r                    retry comparison")
     lines.push("  Esc / c              return to generation list")
     lines.push("")
-    lines.push("DEVENV OVERVIEW (press c on a Devenv row)")
+    lines.push("DEVENV OVERVIEW (press c/Enter/o on a Devenv row)")
     lines.push("  Shows paths, apps, services, processes, tasks, env, profile layout, GC roots")
+    lines.push("  /                    filter overview rows live")
     lines.push("  j / k, Ctrl-D/U      move selected item")
     lines.push("  gg / G, Home / End   top / bottom")
     lines.push("  y                    yank selected path (app target, env path, root, etc.)")
     lines.push("  r                    reload Devenv environment data")
-    lines.push("  Esc / c / h / Left   return to generation list")
+    lines.push("  Esc                  clear filter or return to generation list")
+    lines.push("  c / h / Left         return to generation list")
     lines.push("")
     lines.push("SYSTEM OVERVIEW (press o on a System row)")
-    lines.push("  Shows paths, kernel/boot metadata, systemd units, environment, packages, layout")
+    lines.push("  Shows paths, boot/specialisations, systemd units, environment, packages, layout")
+    lines.push("  /                    filter overview rows live")
+    lines.push("  w                    why-depends from generation root to selected package")
+    lines.push("  Enter                inspect selected systemd unit")
     lines.push("  j / k, Ctrl-D/U      move selected item")
     lines.push("  gg / G, Home / End   top / bottom")
     lines.push("  y                    yank selected path (system path, kernel, package, env path, etc.)")
     lines.push("  r                    reload system overview")
-    lines.push("  Esc / o / c / h / Left   return to generation list")
+    lines.push("  Esc                  clear filter or return to generation list")
+    lines.push("  o / c / h / Left     return to generation list")
+    lines.push("")
+    lines.push("HOME MANAGER OVERVIEW (press o on a Home row)")
+    lines.push("  Shows home-path, home-files, user units, env, packages, layout, managed files")
+    lines.push("  /                    filter overview rows live")
+    lines.push("  w                    why-depends from Home generation root to selected package")
+    lines.push("  j / k, Ctrl-D/U      move selected item")
+    lines.push("  gg / G, Home / End   top / bottom")
+    lines.push("  y                    yank selected path (home path, package, file target, etc.)")
+    lines.push("  r                    reload Home overview")
+    lines.push("  Esc                  clear filter or return to generation list")
+    lines.push("  o / c / h / Left     return to generation list")
+    lines.push("")
+    lines.push("SYSTEMD UNIT DETAIL (press Enter on a systemd unit in System overview)")
+    lines.push("  Shows unit path, source path, description, ExecStart, dependencies, raw file")
+    lines.push("  j / k, Ctrl-D/U      scroll / select")
+    lines.push("  gg / G, Home / End   top / bottom")
+    lines.push("  y                    yank selected unit/source path")
+    lines.push("  r                    reload unit detail")
+    lines.push("  Esc / Enter / h / Left   return to System overview")
     lines.push("")
     lines.push("GC ROOTS VIEW")
     lines.push("  j / k, Ctrl-D/U      move root selection")
@@ -1376,6 +1561,73 @@ priv fn info_heading(text: str) -> DevenvInfoRow {
 
 priv fn info_note(text: str) -> DevenvInfoRow {
     DevenvInfoRow { kind: .Note, c1: text.clone(), c2: "", c3: "", path: "" }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        let code: u32 = if c >= 65u32 && c <= 90u32 { c + 32u32 } else { c }
+        std.text.push_scalar(mut out, code)
+    }
+    out
+}
+
+priv fn row_matches_query(row: DevenvInfoRow, query_lower: str) -> bool {
+    if row.c1.len() > 0 && ascii_lower(row.c1).contains(query_lower) { return true }
+    if row.c2.len() > 0 && ascii_lower(row.c2).contains(query_lower) { return true }
+    if row.c3.len() > 0 && ascii_lower(row.c3).contains(query_lower) { return true }
+    if row.path.len() > 0 && ascii_lower(row.path).contains(query_lower) { return true }
+    false
+}
+
+priv fn info_visible_rows(rows: [DevenvInfoRow], query: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let q = ascii_lower(query.trim())
+    if q.len() == 0 {
+        for i in 0..rows.len() { out.push(i) }
+        return out
+    }
+    let i = 0u64
+    while i < rows.len() {
+        if rows[i].kind is .Heading {
+            let heading = i
+            let block = Vec.new<u64>()
+            i = i + 1
+            while i < rows.len() && !(rows[i].kind is .Heading) {
+                if !(rows[i].kind is .Note) && row_matches_query(rows[i], q) { block.push(i) }
+                i = i + 1
+            }
+            if block.len() > 0 {
+                out.push(heading)
+                for idx in block { out.push(idx) }
+            }
+        } else {
+            if !(rows[i].kind is .Note) && row_matches_query(rows[i], q) { out.push(i) }
+            i = i + 1
+        }
+    }
+    out
+}
+
+priv fn visible_leaf_rows(rows: [DevenvInfoRow], visible: [u64]) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for idx in visible {
+        let kind = rows[idx].kind
+        if !(kind is .Heading || kind is .Note) { out.push(idx) }
+    }
+    out
+}
+
+priv fn filtered_leaf_rows(rows: [DevenvInfoRow], query: str) -> Vec<u64> {
+    let visible = info_visible_rows(rows, query)
+    visible_leaf_rows(rows, visible.view_of())
+}
+
+priv fn visible_position(visible: [u64], idx: u64) -> u64 {
+    for i in 0..visible.len() {
+        if visible[i] == idx { return i }
+    }
+    0u64
 }
 
 priv fn build_devenv_info_rows(move overview: nixgen.model.DevenvOverview) -> Vec<DevenvInfoRow> {
@@ -1486,6 +1738,20 @@ priv fn build_system_info_rows(move overview: nixgen.model.SystemOverview) -> Ve
     rows.push(DevenvInfoRow { kind: .Meta, c1: "kernel", c2: "", c3: overview.kernel_package, path: "" })
     rows.push(DevenvInfoRow { kind: .Meta, c1: "initrd", c2: "", c3: overview.initrd_package, path: "" })
     rows.push(DevenvInfoRow { kind: .Meta, c1: "cmdline", c2: "", c3: overview.kernel_params, path: "" })
+    if overview.boot_label.len() > 0 {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "boot label", c2: "", c3: overview.boot_label, path: "" })
+    }
+
+    rows.push(info_heading("\u{25B8} SPECIALISATIONS (${overview.specialisations.len()})"))
+    if overview.specialisations.len() == 0 {
+        rows.push(info_note("  No specialisations found under specialisation/"))
+    } else {
+        for i in 0..overview.specialisations.len() {
+            let spec = overview.specialisations[i].clone()
+            let display = if spec.label.len() > 0 { "${spec.label} → ${spec.path}" } else { spec.path.clone() }
+            rows.push(DevenvInfoRow { kind: .Meta, c1: spec.name, c2: "", c3: display, path: spec.path })
+        }
+    }
 
     rows.push(info_heading("\u{25B8} SYSTEMD UNITS (${overview.units.len()})"))
     if overview.units.len() == 0 {
@@ -1532,6 +1798,138 @@ priv fn build_system_info_rows(move overview: nixgen.model.SystemOverview) -> Ve
     rows
 }
 
+priv fn build_home_info_rows(move overview: nixgen.model.HomeOverview) -> Vec<DevenvInfoRow> {
+    let rows = Vec.new<DevenvInfoRow>()
+    rows.push(info_heading("\u{25B8} PATHS"))
+    let home_store = overview.store_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "generation", c2: "", c3: home_store.clone(), path: home_store })
+    let home_path = overview.home_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "home-path", c2: "", c3: home_path.clone(), path: home_path })
+    let home_files = overview.home_files_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "home-files", c2: "", c3: home_files.clone(), path: home_files })
+
+    rows.push(info_heading("\u{25B8} HOME MANAGER"))
+    let user = if overview.user.len() > 0 { overview.user } else { "(unknown)" }
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "user", c2: "", c3: user, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "hm-version", c2: "", c3: overview.hm_version, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "gen-version", c2: "", c3: overview.gen_version, path: "" })
+
+    rows.push(info_heading("\u{25B8} SYSTEMD USER UNITS (${overview.units.len()})"))
+    if overview.units.len() == 0 {
+        rows.push(info_note("  No user systemd units found"))
+    } else {
+        for i in 0..overview.units.len() {
+            let unit = overview.units[i].clone()
+            let wanted = if unit.wanted_by.len() > 0 { unit.wanted_by } else { "defined" }
+            rows.push(DevenvInfoRow { kind: .Service, c1: unit.name, c2: unit.kind, c3: wanted, path: "" })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} ENVIRONMENT (${overview.env.len()})"))
+    if overview.env.len() == 0 {
+        rows.push(info_note("  No environment variables found in hm-session-vars.sh"))
+    } else {
+        for i in 0..overview.env.len() {
+            let entry = overview.env[i].clone()
+            let path = if entry.value.starts_with("/") { entry.value.clone() } else { "" }
+            rows.push(DevenvInfoRow { kind: .Env, c1: entry.key, c2: entry.value, c3: entry.source, path })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} COMMAND PACKAGES (${overview.packages.len()} · ${overview.command_count} commands)"))
+    if overview.packages.len() == 0 {
+        rows.push(info_note("  No commands found in home-path/bin"))
+    } else {
+        for i in 0..overview.packages.len() {
+            let pkg = overview.packages[i].clone()
+            let count = "${pkg.commands} commands"
+            rows.push(DevenvInfoRow { kind: .App, c1: pkg.name, c2: count, c3: pkg.path.clone(), path: pkg.path })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} PROFILE LAYOUT (${overview.profile_dirs.len()})"))
+    if overview.profile_dirs.len() == 0 {
+        rows.push(info_note("  No home-path directories found"))
+    } else {
+        for i in 0..overview.profile_dirs.len() {
+            let dir = overview.profile_dirs[i].clone()
+            let count = "${dir.count} entries"
+            rows.push(DevenvInfoRow { kind: .Dir, c1: dir.name, c2: count, c3: dir.path.clone(), path: dir.path })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} HOME FILES (${overview.files.len()})"))
+    if overview.files.len() == 0 {
+        rows.push(info_note("  No managed files found in putter.json"))
+    } else {
+        for i in 0..overview.files.len() {
+            let file = overview.files[i].clone()
+            rows.push(DevenvInfoRow { kind: .File, c1: file.target.clone(), c2: "", c3: file.source, path: file.target })
+        }
+    }
+    rows
+}
+
+priv fn build_unit_detail_rows(move detail: nixgen.model.UnitDetail) -> Vec<DevenvInfoRow> {
+    let rows = Vec.new<DevenvInfoRow>()
+    rows.push(info_heading("\u{25B8} PATHS"))
+    let unit_path = detail.unit_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "unit", c2: "", c3: unit_path.clone(), path: unit_path })
+    let source_path = detail.source_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "source", c2: "", c3: source_path.clone(), path: source_path })
+
+    rows.push(info_heading("\u{25B8} UNIT"))
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "description", c2: "", c3: detail.description, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "type", c2: "", c3: detail.service_type, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "user", c2: "", c3: detail.user, path: "" })
+
+    rows.push(info_heading("\u{25B8} EXEC"))
+    for i in 0..detail.exec_start.len() {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "ExecStart", c2: "", c3: detail.exec_start[i].clone(), path: "" })
+    }
+    for i in 0..detail.exec_stop.len() {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "ExecStop", c2: "", c3: detail.exec_stop[i].clone(), path: "" })
+    }
+    for i in 0..detail.exec_reload.len() {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "ExecReload", c2: "", c3: detail.exec_reload[i].clone(), path: "" })
+    }
+    if detail.exec_start.len() == 0 && detail.exec_stop.len() == 0 && detail.exec_reload.len() == 0 {
+        rows.push(info_note("  No Exec commands in unit file"))
+    }
+
+    rows.push(info_heading("\u{25B8} DEPENDENCIES"))
+    if detail.after.len() > 0 {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "After", c2: "", c3: std.text.join(detail.after, " "), path: "" })
+    }
+    if detail.before.len() > 0 {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "Before", c2: "", c3: std.text.join(detail.before, " "), path: "" })
+    }
+    if detail.wants.len() > 0 {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "Wants", c2: "", c3: std.text.join(detail.wants, " "), path: "" })
+    }
+    if detail.requires_units.len() > 0 {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "Requires", c2: "", c3: std.text.join(detail.requires_units, " "), path: "" })
+    }
+    if detail.wanted_by.len() > 0 {
+        rows.push(DevenvInfoRow { kind: .Meta, c1: "WantedBy", c2: "", c3: std.text.join(detail.wanted_by, " "), path: "" })
+    }
+
+    rows.push(info_heading("\u{25B8} ENVIRONMENT (${detail.environment.len()})"))
+    if detail.environment.len() == 0 {
+        rows.push(info_note("  No Environment lines in unit file"))
+    } else {
+        for i in 0..detail.environment.len() {
+            rows.push(DevenvInfoRow { kind: .Meta, c1: "Environment", c2: "", c3: detail.environment[i].clone(), path: "" })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} FILE CONTENT (${detail.raw_lines.len()} lines)"))
+    for i in 0..detail.raw_lines.len() {
+        rows.push(DevenvInfoRow { kind: .Note, c1: "  ${detail.raw_lines[i]}", c2: "", c3: "", path: "" })
+    }
+    rows
+}
+
 priv fn load_system_overview(store_path: str) -> (nixgen.model.SystemOverview, str) needs { nixgen.nix.NixBackend } {
     try {
         let overview = nixgen.nix.NixBackend.system_overview(store_path)?
@@ -1560,6 +1958,7 @@ priv fn open_system_overview(mut s: State) needs { nixgen.nix.NixBackend } {
         error: err
         selected: 0u64
         scroll: 0u64
+        search: ""
     }
     s.view = .SystemInfo
     s.mode = .Normal
@@ -1587,8 +1986,50 @@ priv fn reload_system_info(mut s: State) needs { nixgen.nix.NixBackend } {
     s.status = "Reloaded System overview"
 }
 
+priv fn overview_leaf_rows(s: State, view: View) -> Vec<u64> {
+    match view {
+        .DevenvInfo => filtered_leaf_rows(s.devenv_info.rows.view_of(), s.devenv_info.search),
+        .SystemInfo => filtered_leaf_rows(s.system_info.rows.view_of(), s.system_info.search),
+        .HomeInfo => filtered_leaf_rows(s.home_info.rows.view_of(), s.home_info.search),
+        _ => Vec.new<u64>(),
+    }
+}
+
 priv fn system_leaf_rows(s: State) -> Vec<u64> {
-    selectable_leaf_rows(s.system_info.rows.view_of())
+    overview_leaf_rows(s, .SystemInfo)
+}
+
+priv fn open_overview_why_selected(mut s: State, view: View) {
+    let leaves = overview_leaf_rows(s, view)
+    let selected = match view {
+        .SystemInfo => s.system_info.selected,
+        .HomeInfo => s.home_info.selected,
+        _ => 0u64,
+    }
+    if selected >= leaves.len() {
+        s.status = "Select a package row first"
+        return
+    }
+    let row = match view {
+        .SystemInfo => s.system_info.rows[leaves[selected]].clone(),
+        .HomeInfo => s.home_info.rows[leaves[selected]].clone(),
+        _ => return,
+    }
+    if !(row.kind is .App) || row.path.len() == 0 {
+        s.status = "Select a package row for why-depends"
+        return
+    }
+    let root = match view {
+        .SystemInfo => s.system_info.store_path.clone(),
+        .HomeInfo => s.home_info.store_path.clone(),
+        _ => "",
+    }
+    let base_label = match view {
+        .SystemInfo => s.system_info.label.clone(),
+        .HomeInfo => s.home_info.label.clone(),
+        _ => "",
+    }
+    start_overview_why(mut s, view, root, row.path, "${base_label} · ${row.c1}")
 }
 
 priv fn move_system_info_down(mut s: State, amount: u64) {
@@ -1609,12 +2050,32 @@ priv fn move_system_info_up(mut s: State, amount: u64) {
 
 priv fn handle_system_info_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
     if s.pending_g && code != K_G { s.pending_g = false }
-    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT || code == K_O || code == K_C {
+    if code == K_SLASH {
+        open_overview_search(mut s)
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE {
+        if s.system_info.search.len() > 0 {
+            set_overview_search(mut s, "", true)
+        } else {
+            close_system_info(mut s)
+        }
+        return .Redraw
+    }
+    if code == K_H || code == terminal.KEY_LEFT || code == K_O || code == K_C {
         close_system_info(mut s)
         return .Redraw
     }
     if code == K_R {
         reload_system_info(mut s)
+        return .Redraw
+    }
+    if code == K_W {
+        open_overview_why_selected(mut s, .SystemInfo)
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER {
+        open_selected_unit(mut s)
         return .Redraw
     }
     if code == K_J || code == terminal.KEY_DOWN {
@@ -1648,6 +2109,253 @@ priv fn handle_system_info_key(mut s: State, code: u32) -> tui.Action needs { ni
     .None
 }
 
+priv fn load_home_overview(store_path: str) -> (nixgen.model.HomeOverview, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let overview = nixgen.nix.NixBackend.home_overview(store_path)?
+        (overview, "")
+    } catch {
+        nixgen.nix.NixError { message } => (nixgen.model.HomeOverview.new(), message),
+    }
+}
+
+priv fn open_home_overview(mut s: State) needs { nixgen.nix.NixBackend } {
+    if s.selected >= active_len(s) {
+        s.status = "Select a Home Manager generation first"
+        return
+    }
+    let g = active_generation(s, s.selected)
+    let (overview, err) = load_home_overview(g.store_path)
+    let version = overview.hm_version.clone()
+    let commands = overview.command_count
+    let rows = if err.len() == 0 { build_home_info_rows(overview) } else { Vec.new<DevenvInfoRow>() }
+    s.home_info = HomeInfoView {
+        store_path: g.store_path.clone()
+        label: "Home #${g.number}"
+        version
+        commands
+        rows
+        error: err
+        selected: 0u64
+        scroll: 0u64
+        search: ""
+    }
+    s.view = .HomeInfo
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn close_home_info(mut s: State) {
+    s.view = .List
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn reload_home_info(mut s: State) needs { nixgen.nix.NixBackend } {
+    if s.home_info.store_path.len() == 0 { return }
+    let (overview, err) = load_home_overview(s.home_info.store_path)
+    let version = overview.hm_version.clone()
+    let commands = overview.command_count
+    let rows = if err.len() == 0 { build_home_info_rows(overview) } else { Vec.new<DevenvInfoRow>() }
+    s.home_info.version = version
+    s.home_info.commands = commands
+    s.home_info.rows = rows
+    s.home_info.error = err
+    s.status = "Reloaded Home overview"
+}
+
+priv fn home_leaf_rows(s: State) -> Vec<u64> {
+    overview_leaf_rows(s, .HomeInfo)
+}
+
+priv fn move_home_info_down(mut s: State, amount: u64) {
+    let n = home_leaf_rows(s).len()
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.home_info.selected + amount }
+    if next > max { s.home_info.selected = max } else { s.home_info.selected = next }
+}
+
+priv fn move_home_info_up(mut s: State, amount: u64) {
+    if s.home_info.selected <= amount {
+        s.home_info.selected = 0u64
+    } else {
+        s.home_info.selected = s.home_info.selected - amount
+    }
+}
+
+priv fn handle_home_info_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.pending_g && code != K_G { s.pending_g = false }
+    if code == K_SLASH {
+        open_overview_search(mut s)
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE {
+        if s.home_info.search.len() > 0 {
+            set_overview_search(mut s, "", true)
+        } else {
+            close_home_info(mut s)
+        }
+        return .Redraw
+    }
+    if code == K_H || code == terminal.KEY_LEFT || code == K_O || code == K_C {
+        close_home_info(mut s)
+        return .Redraw
+    }
+    if code == K_R {
+        reload_home_info(mut s)
+        return .Redraw
+    }
+    if code == K_W {
+        open_overview_why_selected(mut s, .HomeInfo)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_home_info_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_home_info_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.home_info.selected = 0u64
+            s.home_info.scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = home_leaf_rows(s).len()
+        if n > 0 { s.home_info.selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.home_info.selected = 0u64
+        s.home_info.scroll = 0u64
+        return .Redraw
+    }
+    .None
+}
+
+priv fn load_unit_detail(system_store: str, unit_name: str) -> (nixgen.model.UnitDetail, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let detail = nixgen.nix.NixBackend.unit_detail(system_store, unit_name)?
+        (detail, "")
+    } catch {
+        nixgen.nix.NixError { message } => (nixgen.model.UnitDetail.new(), message),
+    }
+}
+
+priv fn open_selected_unit(mut s: State) needs { nixgen.nix.NixBackend } {
+    let leaves = system_leaf_rows(s)
+    if s.system_info.selected >= leaves.len() {
+        s.status = "Select a systemd unit row first"
+        return
+    }
+    let row = s.system_info.rows[leaves[s.system_info.selected]].clone()
+    if !(row.kind is .Service) || row.c1.len() == 0 {
+        s.status = "Select a systemd unit row to inspect"
+        return
+    }
+    let unit_name = row.c1.clone()
+    let (detail, err) = load_unit_detail(s.system_info.store_path, unit_name)
+    let rows = if err.len() == 0 { build_unit_detail_rows(detail) } else { Vec.new<DevenvInfoRow>() }
+    s.unit_detail = UnitDetailView {
+        store_path: s.system_info.store_path.clone()
+        unit_name: unit_name.clone()
+        rows
+        error: err
+        selected: 0u64
+        scroll: 0u64
+    }
+    s.view = .UnitDetail
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn close_unit_detail(mut s: State) {
+    s.view = .SystemInfo
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn reload_unit_detail(mut s: State) needs { nixgen.nix.NixBackend } {
+    if s.unit_detail.store_path.len() == 0 || s.unit_detail.unit_name.len() == 0 { return }
+    let (detail, err) = load_unit_detail(s.unit_detail.store_path, s.unit_detail.unit_name)
+    let rows = if err.len() == 0 { build_unit_detail_rows(detail) } else { Vec.new<DevenvInfoRow>() }
+    s.unit_detail.rows = rows
+    s.unit_detail.error = err
+    s.status = "Reloaded unit detail"
+}
+
+priv fn unit_detail_leaf_rows(s: State) -> Vec<u64> {
+    selectable_leaf_rows(s.unit_detail.rows.view_of())
+}
+
+priv fn move_unit_detail_down(mut s: State, amount: u64) {
+    let n = unit_detail_leaf_rows(s).len()
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.unit_detail.selected + amount }
+    if next > max { s.unit_detail.selected = max } else { s.unit_detail.selected = next }
+}
+
+priv fn move_unit_detail_up(mut s: State, amount: u64) {
+    if s.unit_detail.selected <= amount {
+        s.unit_detail.selected = 0u64
+    } else {
+        s.unit_detail.selected = s.unit_detail.selected - amount
+    }
+}
+
+priv fn handle_unit_detail_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.pending_g && code != K_G { s.pending_g = false }
+    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT || code == K_O || code == K_C || code == terminal.KEY_ENTER {
+        close_unit_detail(mut s)
+        return .Redraw
+    }
+    if code == K_R {
+        reload_unit_detail(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_unit_detail_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_unit_detail_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.unit_detail.selected = 0u64
+            s.unit_detail.scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = unit_detail_leaf_rows(s).len()
+        if n > 0 { s.unit_detail.selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.unit_detail.selected = 0u64
+        s.unit_detail.scroll = 0u64
+        return .Redraw
+    }
+    .None
+}
+
 priv fn load_devenv_overview(project: str) -> (nixgen.model.DevenvOverview, str) needs { nixgen.nix.NixBackend } {
     try {
         let overview = nixgen.nix.NixBackend.devenv_overview(project)?
@@ -1673,6 +2381,7 @@ priv fn open_devenv_overview(mut s: State) needs { nixgen.nix.NixBackend } {
         error: err
         selected: 0u64
         scroll: 0u64
+        search: ""
     }
     s.view = .DevenvInfo
     s.mode = .Normal
@@ -1707,7 +2416,7 @@ priv fn selectable_leaf_rows(rows: [DevenvInfoRow]) -> Vec<u64> {
 }
 
 priv fn info_leaf_rows(s: State) -> Vec<u64> {
-    selectable_leaf_rows(s.devenv_info.rows.view_of())
+    overview_leaf_rows(s, .DevenvInfo)
 }
 
 priv fn move_devenv_info_down(mut s: State, amount: u64) {
@@ -1728,7 +2437,19 @@ priv fn move_devenv_info_up(mut s: State, amount: u64) {
 
 priv fn handle_devenv_info_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
     if s.pending_g && code != K_G { s.pending_g = false }
-    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT || code == K_C {
+    if code == K_SLASH {
+        open_overview_search(mut s)
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE {
+        if s.devenv_info.search.len() > 0 {
+            set_overview_search(mut s, "", true)
+        } else {
+            close_devenv_info(mut s)
+        }
+        return .Redraw
+    }
+    if code == K_H || code == terminal.KEY_LEFT || code == K_C || code == K_O {
         close_devenv_info(mut s)
         return .Redraw
     }
@@ -1788,6 +2509,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_devenv_info_down(mut s, half_page(s))
         } else if s.view is .SystemInfo {
             move_system_info_down(mut s, half_page(s))
+        } else if s.view is .HomeInfo {
+            move_home_info_down(mut s, half_page(s))
+        } else if s.view is .UnitDetail {
+            move_unit_detail_down(mut s, half_page(s))
         } else {
             move_down(mut s, half_page(s))
         }
@@ -1809,6 +2534,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_devenv_info_up(mut s, half_page(s))
         } else if s.view is .SystemInfo {
             move_system_info_up(mut s, half_page(s))
+        } else if s.view is .HomeInfo {
+            move_home_info_up(mut s, half_page(s))
+        } else if s.view is .UnitDetail {
+            move_unit_detail_up(mut s, half_page(s))
         } else {
             move_up(mut s, half_page(s))
         }
@@ -1846,6 +2575,12 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     }
     if s.view is .SystemInfo {
         return handle_system_info_key(mut s, code)
+    }
+    if s.view is .HomeInfo {
+        return handle_home_info_key(mut s, code)
+    }
+    if s.view is .UnitDetail {
+        return handle_unit_detail_key(mut s, code)
     }
     if s.pending_g && code != K_G {
         s.pending_g = false
@@ -1918,10 +2653,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         return .Redraw
     }
     if code == K_O {
-        if s.tab is .System {
-            open_system_overview(mut s)
-        } else {
-            s.status = "System overview is only available on the System tab"
+        match s.tab {
+            .System => open_system_overview(mut s),
+            .Home => open_home_overview(mut s),
+            .Devenv => open_devenv_overview(mut s),
         }
         return .Redraw
     }
@@ -2109,7 +2844,7 @@ priv fn draw_titlebar(mut v: tui.View<Msg>, th: tui.Theme, hint: str) {
 }
 
 priv fn draw_prompt(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
-    if s.prompt_kind is .Search {
+    if s.prompt_kind is .Search || s.prompt_kind is .OverviewSearch {
         v.row_keyed("search-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
             v.text(" / ", foreground: th.accent.foreground, bold: true)
             v.text(s.input, foreground: th.text.foreground)
@@ -2293,15 +3028,16 @@ priv fn draw_why(mut s: State, mut v: tui.View<Msg>) {
 priv fn draw_info_list(
     mut v: tui.View<Msg>,
     rows: [DevenvInfoRow],
+    visible: [u64],
     error: str,
     scroll: u32,
-    total_rows: u64,
     has_sel: bool,
     sel_idx: u64,
     list_key: str,
     empty_msg: str,
 ) {
     let th = v.theme()
+    let total_rows = visible.len()
     if error.len() > 0 {
         v.text(" ${error}", foreground: th.danger.foreground, wrap: true)
         v.text(" Press r to retry, Esc to go back.", foreground: th.quiet.foreground, dim: true)
@@ -2310,7 +3046,8 @@ priv fn draw_info_list(
         v.text(" Press Esc to go back.", foreground: th.faint.foreground, dim: true)
     } else {
         v.scroll(list_key, tui.Scroll { width: .Fill, height: .Fill, offset_y: scroll, scrollbar: true }) { v =>
-            for i in 0..total_rows {
+            for pos in 0..total_rows {
+                let i = visible[pos]
                 let row = rows[i]
                 if row.kind is .Heading {
                     v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), background: th.raised) { v =>
@@ -2375,6 +3112,12 @@ priv fn draw_info_list(
                             v.text(row.c1, width: .fixed(16), foreground: th.faint.foreground, bold: true)
                             v.text(row.c3, width: .Fill, foreground: fg)
                         }
+                    } else if row.kind is .File {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(46), foreground: fg, bold: is_sel)
+                            v.text(row.c3, width: .Fill, foreground: faint_fg)
+                        }
                     }
                 }
             }
@@ -2385,15 +3128,18 @@ priv fn draw_info_list(
 priv fn draw_devenv_info(mut s: State, mut v: tui.View<Msg>) {
     let th = v.theme()
     let list_h = if s.rows > 8 { s.rows - 8 } else { 1 }
-    let leaves = info_leaf_rows(s)
+    let rows = s.devenv_info.rows.view_of()
+    let visible = info_visible_rows(rows, s.devenv_info.search)
+    let leaves = visible_leaf_rows(rows, visible.view_of())
     let leaf_count = leaves.len()
     let has_sel = leaf_count > 0
     if has_sel && s.devenv_info.selected >= leaf_count { s.devenv_info.selected = leaf_count - 1 }
     let sel_idx = if has_sel { leaves[s.devenv_info.selected] } else { 0u64 }
-    let total_rows = s.devenv_info.rows.len()
+    let total_rows = visible.len()
     if has_sel {
-        if sel_idx < s.devenv_info.scroll { s.devenv_info.scroll = sel_idx }
-        if sel_idx >= s.devenv_info.scroll + list_h { s.devenv_info.scroll = sel_idx - list_h + 1 }
+        let sel_pos = visible_position(visible.view_of(), sel_idx)
+        if sel_pos < s.devenv_info.scroll { s.devenv_info.scroll = sel_pos }
+        if sel_pos >= s.devenv_info.scroll + list_h { s.devenv_info.scroll = sel_pos - list_h + 1 }
         let max_scroll = if total_rows <= list_h { 0u64 } else { total_rows - list_h }
         if s.devenv_info.scroll > max_scroll { s.devenv_info.scroll = max_scroll }
     } else {
@@ -2423,8 +3169,13 @@ priv fn draw_devenv_info(mut s: State, mut v: tui.View<Msg>) {
     } else {
         "${s.devenv_info.selected + 1}/${leaf_count}"
     }
+    let empty_msg = if s.devenv_info.search.len() > 0 {
+        "No rows match \"${s.devenv_info.search}\"."
+    } else {
+        "No environment data found."
+    }
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
-        draw_titlebar(mut v, th, "read-only · Esc/c back · j/k scroll · y yank")
+        draw_titlebar(mut v, th, "read-only · / filter · Esc/c back · j/k scroll · y yank")
         v.col_keyed("devenv-info-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
             v.row_keyed("devenv-info-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text("Environment overview", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
@@ -2461,14 +3212,14 @@ priv fn draw_devenv_info(mut s: State, mut v: tui.View<Msg>) {
             v.divider(foreground: th.border, border: .Single)
             draw_info_list(
                 mut v,
-                s.devenv_info.rows.view_of(),
+                rows,
+                visible.view_of(),
                 s.devenv_info.error,
                 s.devenv_info.scroll.to_u32(),
-                total_rows,
                 has_sel,
                 sel_idx,
                 "devenv-info-list",
-                "No environment data found.",
+                empty_msg,
             )
         }
         v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
@@ -2476,6 +3227,9 @@ priv fn draw_devenv_info(mut s: State, mut v: tui.View<Msg>) {
             v.text(" nixgen ", foreground: th.text.foreground, bold: true)
             v.text("│", foreground: th.faint.foreground)
             v.text(" ${s.devenv_info.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.devenv_info.search.len() > 0 {
+                v.text(" /${s.devenv_info.search} ", foreground: th.warn.foreground, bold: true)
+            }
             if s.status.len() > 0 {
                 v.text(" ${s.status} ", foreground: th.quiet.foreground)
             }
@@ -2488,15 +3242,18 @@ priv fn draw_devenv_info(mut s: State, mut v: tui.View<Msg>) {
 priv fn draw_system_info(mut s: State, mut v: tui.View<Msg>) {
     let th = v.theme()
     let list_h = if s.rows > 8 { s.rows - 8 } else { 1 }
-    let leaves = system_leaf_rows(s)
+    let rows = s.system_info.rows.view_of()
+    let visible = info_visible_rows(rows, s.system_info.search)
+    let leaves = visible_leaf_rows(rows, visible.view_of())
     let leaf_count = leaves.len()
     let has_sel = leaf_count > 0
     if has_sel && s.system_info.selected >= leaf_count { s.system_info.selected = leaf_count - 1 }
     let sel_idx = if has_sel { leaves[s.system_info.selected] } else { 0u64 }
-    let total_rows = s.system_info.rows.len()
+    let total_rows = visible.len()
     if has_sel {
-        if sel_idx < s.system_info.scroll { s.system_info.scroll = sel_idx }
-        if sel_idx >= s.system_info.scroll + list_h { s.system_info.scroll = sel_idx - list_h + 1 }
+        let sel_pos = visible_position(visible.view_of(), sel_idx)
+        if sel_pos < s.system_info.scroll { s.system_info.scroll = sel_pos }
+        if sel_pos >= s.system_info.scroll + list_h { s.system_info.scroll = sel_pos - list_h + 1 }
         let max_scroll = if total_rows <= list_h { 0u64 } else { total_rows - list_h }
         if s.system_info.scroll > max_scroll { s.system_info.scroll = max_scroll }
     } else {
@@ -2520,8 +3277,13 @@ priv fn draw_system_info(mut s: State, mut v: tui.View<Msg>) {
     } else {
         "${s.system_info.selected + 1}/${leaf_count}"
     }
+    let empty_msg = if s.system_info.search.len() > 0 {
+        "No rows match \"${s.system_info.search}\"."
+    } else {
+        "No system overview data found."
+    }
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
-        draw_titlebar(mut v, th, "read-only · Esc/o back · j/k scroll · y yank")
+        draw_titlebar(mut v, th, "read-only · / filter · Esc/o back · j/k scroll · y yank")
         v.col_keyed("system-info-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
             v.row_keyed("system-info-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text("System overview", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
@@ -2555,14 +3317,14 @@ priv fn draw_system_info(mut s: State, mut v: tui.View<Msg>) {
             v.divider(foreground: th.border, border: .Single)
             draw_info_list(
                 mut v,
-                s.system_info.rows.view_of(),
+                rows,
+                visible.view_of(),
                 s.system_info.error,
                 s.system_info.scroll.to_u32(),
-                total_rows,
                 has_sel,
                 sel_idx,
                 "system-info-list",
-                "No system overview data found.",
+                empty_msg,
             )
         }
         v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
@@ -2570,6 +3332,183 @@ priv fn draw_system_info(mut s: State, mut v: tui.View<Msg>) {
             v.text(" nixgen ", foreground: th.text.foreground, bold: true)
             v.text("│", foreground: th.faint.foreground)
             v.text(" ${s.system_info.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.system_info.search.len() > 0 {
+                v.text(" /${s.system_info.search} ", foreground: th.warn.foreground, bold: true)
+            }
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            v.text("${leaf_count} items  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+priv fn draw_home_info(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let list_h = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let rows = s.home_info.rows.view_of()
+    let visible = info_visible_rows(rows, s.home_info.search)
+    let leaves = visible_leaf_rows(rows, visible.view_of())
+    let leaf_count = leaves.len()
+    let has_sel = leaf_count > 0
+    if has_sel && s.home_info.selected >= leaf_count { s.home_info.selected = leaf_count - 1 }
+    let sel_idx = if has_sel { leaves[s.home_info.selected] } else { 0u64 }
+    let total_rows = visible.len()
+    if has_sel {
+        let sel_pos = visible_position(visible.view_of(), sel_idx)
+        if sel_pos < s.home_info.scroll { s.home_info.scroll = sel_pos }
+        if sel_pos >= s.home_info.scroll + list_h { s.home_info.scroll = sel_pos - list_h + 1 }
+        let max_scroll = if total_rows <= list_h { 0u64 } else { total_rows - list_h }
+        if s.home_info.scroll > max_scroll { s.home_info.scroll = max_scroll }
+    } else {
+        s.home_info.scroll = 0u64
+    }
+    let packages = 0u64
+    let units = 0u64
+    let envs = 0u64
+    let dirs = 0u64
+    let files = 0u64
+    for row in s.home_info.rows {
+        match row.kind {
+            .App => packages = packages + 1,
+            .Service => units = units + 1,
+            .Env => envs = envs + 1,
+            .Dir => dirs = dirs + 1,
+            .File => files = files + 1,
+            _ => (),
+        }
+    }
+    let pos = if leaf_count == 0 {
+        "0/0"
+    } else {
+        "${s.home_info.selected + 1}/${leaf_count}"
+    }
+    let empty_msg = if s.home_info.search.len() > 0 {
+        "No rows match \"${s.home_info.search}\"."
+    } else {
+        "No Home Manager overview data found."
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · / filter · Esc/o back · j/k scroll · y yank")
+        v.col_keyed("home-info-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("home-info-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Home Manager overview", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(s.home_info.label, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.row_keyed("home-info-store", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("HOME", width: .fixed(8), foreground: th.faint.foreground, bold: true)
+                v.text(s.home_info.store_path, width: .Fill, foreground: th.quiet.foreground)
+            }
+            v.row_keyed("home-info-summary", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("HM", foreground: th.faint.foreground, bold: true)
+                v.text("${s.home_info.version}", foreground: th.accent.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("PKGS", foreground: th.faint.foreground, bold: true)
+                v.text("${packages}", foreground: th.accent.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("CMDS", foreground: th.faint.foreground, bold: true)
+                v.text("${s.home_info.commands}", foreground: th.ok.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("UNITS", foreground: th.faint.foreground, bold: true)
+                v.text("${units}", foreground: th.warn.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("ENV", foreground: th.faint.foreground, bold: true)
+                v.text("${envs}", foreground: th.link.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("DIRS", foreground: th.faint.foreground, bold: true)
+                v.text("${dirs}", foreground: th.quiet.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("FILES", foreground: th.faint.foreground, bold: true)
+                v.text("${files}", foreground: th.ok.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.divider(foreground: th.border, border: .Single)
+            draw_info_list(
+                mut v,
+                rows,
+                visible.view_of(),
+                s.home_info.error,
+                s.home_info.scroll.to_u32(),
+                has_sel,
+                sel_idx,
+                "home-info-list",
+                empty_msg,
+            )
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" HOME ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.home_info.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.home_info.search.len() > 0 {
+                v.text(" /${s.home_info.search} ", foreground: th.warn.foreground, bold: true)
+            }
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            v.text("${leaf_count} items  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+priv fn draw_unit_detail(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let list_h = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let rows = s.unit_detail.rows.view_of()
+    let visible = info_visible_rows(rows, "")
+    let leaves = selectable_leaf_rows(rows)
+    let leaf_count = leaves.len()
+    let has_sel = leaf_count > 0
+    if has_sel && s.unit_detail.selected >= leaf_count { s.unit_detail.selected = leaf_count - 1 }
+    let sel_idx = if has_sel { leaves[s.unit_detail.selected] } else { 0u64 }
+    let total_rows = visible.len()
+    if has_sel {
+        let sel_pos = visible_position(visible.view_of(), sel_idx)
+        if sel_pos < s.unit_detail.scroll { s.unit_detail.scroll = sel_pos }
+        if sel_pos >= s.unit_detail.scroll + list_h { s.unit_detail.scroll = sel_pos - list_h + 1 }
+        let max_scroll = if total_rows <= list_h { 0u64 } else { total_rows - list_h }
+        if s.unit_detail.scroll > max_scroll { s.unit_detail.scroll = max_scroll }
+    } else {
+        s.unit_detail.scroll = 0u64
+    }
+    let pos = if leaf_count == 0 {
+        "0/0"
+    } else {
+        "${s.unit_detail.selected + 1}/${leaf_count}"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · Esc/Enter back · j/k scroll · r reload · y yank")
+        v.col_keyed("unit-detail-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("unit-detail-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Unit detail", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(s.unit_detail.unit_name, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.row_keyed("unit-detail-system", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("SYSTEM", width: .fixed(8), foreground: th.faint.foreground, bold: true)
+                v.text(s.unit_detail.store_path, width: .Fill, foreground: th.quiet.foreground)
+            }
+            v.divider(foreground: th.border, border: .Single)
+            draw_info_list(
+                mut v,
+                rows,
+                visible.view_of(),
+                s.unit_detail.error,
+                s.unit_detail.scroll.to_u32(),
+                has_sel,
+                sel_idx,
+                "unit-detail-list",
+                "No unit data found.",
+            )
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" UNIT ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.unit_detail.unit_name} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
             if s.status.len() > 0 {
                 v.text(" ${s.status} ", foreground: th.quiet.foreground)
             }
@@ -2863,6 +3802,14 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         draw_system_info(mut s, mut v)
         return
     }
+    if s.view is .HomeInfo {
+        draw_home_info(mut s, mut v)
+        return
+    }
+    if s.view is .UnitDetail {
+        draw_unit_detail(mut s, mut v)
+        return
+    }
     let th = v.theme()
     let count = active_len(s)
     let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
@@ -2907,7 +3854,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        draw_titlebar(mut v, th, "read-only · ? help · / search · o system overview")
+        draw_titlebar(mut v, th, "read-only · ? help · / search · o overview")
 
         // System / Home / Devenv tab strip
         let tabs = Vec.with_capacity<tui.kit.TabItem>(3)
@@ -2936,7 +3883,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                     v.text("#", width: .fixed(5), foreground: th.title.foreground, bold: true)
                     v.text("DATE", width: .fixed(16), foreground: th.title.foreground, bold: true)
                     v.text("SIZE", width: .fixed(10), foreground: th.title.foreground, bold: true)
-                    v.text("FLAGS", width: .fixed(20), foreground: th.title.foreground, bold: true)
+                    v.text("FLAGS", width: .fixed(30), foreground: th.title.foreground, bold: true)
                     v.text("STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
                 }
             }
@@ -2993,6 +3940,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                             let flags_fg = if g.current { th.ok.foreground } else if g.booted { th.warn.foreground } else if marked { th.accent.foreground } else { th.faint.foreground }
                             let cursor = if is_sel { ">" } else { " " }
                             let flags = nixgen.model.markers(g)
+                            if g.origin.len() > 0 {
+                                if flags.len() > 0 { flags.push(" ") }
+                                flags.push(g.origin)
+                            }
                             if marked {
                                 if flags.len() > 0 { flags.push(" ") }
                                 flags.push("marked")
@@ -3006,7 +3957,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                                 v.text("${g.number}", width: .fixed(5), foreground: number_fg, bold: is_sel)
                                 v.text(g.date, width: .fixed(16), foreground: date_fg)
                                 v.text(size_text, width: .fixed(10), foreground: date_fg)
-                                v.text(flags, width: .fixed(20), foreground: flags_fg)
+                                v.text(flags, width: .fixed(30), foreground: flags_fg)
                                 v.text(g.store_path, width: .Fill, foreground: if is_sel { th.text.foreground } else { th.faint.foreground })
                             }
                         }

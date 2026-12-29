@@ -1,0 +1,15 @@
+[Unit]
+After=nix-daemon.socket
+Before=systemd-user-sessions.service
+Description=Home Manager environment for abu_jandal
+RequiresMountsFor=/home/abu_jandal
+Wants=nix-daemon.socket
+
+[Service]
+ExecStart=/nix/store/hm-setup-env /nix/store/2xl0l1vnhhhsqhnpjc8wfi07lr4l34v4-home-manager-generation
+RemainAfterExit=yes
+Type=oneshot
+User=abu_jandal
+
+[Install]
+WantedBy=multi-user.target

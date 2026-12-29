@@ -11,27 +11,46 @@ garbage collector, switches profiles, edits Nix state, or requires root.
 It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
 two closures, estimates reclaimable old-generation space, enumerates GC roots, explains dependency
 chains with =nix why-depends=, supports fuzzy search over generations and Devenv projects, shows
-read-only System and Devenv overviews, and includes a help overlay and yank-path actions.
+read-only System, Home Manager, and Devenv overviews with in-overview filtering, systemd unit detail
+views, and includes a help overlay and yank-path actions.
 
 * Features
 
 - *Generations* — System and Home Manager tabs, newest first, with date, current/booted markers,
-  store path, and closure size.
+  store path, and closure size. Home Manager generations embedded in NixOS are discovered from each
+  system generation's =home-manager-<user>.service= unit and marked =embedded <user>=.
 - *Devenv environments* — a Devenv tab discovered from Devenv GC roots under =.devenv=, one row
   per project, preferring =.devenv/gc/shell= then =.devenv/profile= (falling back to another
   rooted path). Shows project path, date, closure size, and target store path; supports search,
   the environment overview (press =c= or =Enter=), and why-depends like other tabs.
-- *Devenv environment overview* — press =c= or =Enter= on a Devenv row to inspect the project's
-  shell/profile/bash/run paths, exposed applications and their packages, services, declared and
-  runtime processes, tasks, environment variables (from =.devenv/shell-env.sh= and =devenv.nix=
-  declarations, filtering Nix build internals), profile directory counts, and GC roots. Scroll
-  with =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G=; press =r= to reload and =Esc= or =c= to return. Reads
-  files only; no Nix evaluation or shell execution is performed.
-- *System overview* — press =o= on a System generation to inspect paths, NixOS version/arch,
-  kernel/initrd, kernel command line, enabled systemd units with their wanted-by targets,
-  environment variables from =etc/set-environment=, command packages grouped from =sw/bin=, and
-  system-path directory counts. Scroll with =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G=; press =r= to
-  reload and =Esc= or =o= to return. Reads files and links under the generation store path only.
+- *Devenv environment overview* — press =c=, =Enter=, or =o= on a Devenv row to inspect the
+  project's shell/profile/bash/run paths, exposed applications and their packages, services,
+  declared and runtime processes, tasks, environment variables (from =.devenv/shell-env.sh= and
+  =devenv.nix= declarations, filtering Nix build internals), profile directory counts, and GC
+  roots. Press =/= to filter rows live; =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G= scroll; =r= reloads;
+  =Esc= clears the filter first, then returns to the list. Reads files only; no Nix evaluation or
+  shell execution is performed.
+- *System overview* — press =o= on a System generation to inspect paths, boot label (from
+  =boot.json=), NixOS specialisations, NixOS version/arch, kernel/initrd, kernel command line,
+  enabled systemd units with their wanted-by targets, environment variables from
+  =etc/set-environment=, command packages grouped from =sw/bin=, and system-path directory counts.
+  Press =/= to filter rows, =w= on a package row to run =nix why-depends= from the generation root
+  to that package, and =Enter= on a systemd unit row to open its unit detail view. Scroll with
+  =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G=; press =r= to reload and =Esc= or =o= to return. Reads
+  files and links under the generation store path only.
+- *Home Manager overview* — press =o= on a Home generation to inspect the generation, home-path
+  and home-files paths, =home-manager= generation version metadata, user systemd units and
+  wanted-by targets, environment variables from =hm-session-vars.sh=, command packages grouped
+  from =home-path/bin=, profile directory counts, and managed files from =putter.json=. Press =/=
+  to filter rows, =w= on a package row to run =nix why-depends= from the Home generation root to
+  that package, and =y= to yank the selected path. =Esc= clears the filter first, then returns to
+  the list. Embedded NixOS Home Manager generations work without standalone profile links or
+  invoking the =home-manager= CLI.
+- *Systemd unit detail* — press =Enter= on a systemd unit row in the System overview to inspect the
+  unit file path and resolved source under the generation store path, =Description=, =Type=,
+  =User=, =ExecStart=/=ExecStop=/=ExecReload=, dependency directives (=After=, =Before=, =Wants=,
+  =Requires=, =WantedBy=), =Environment= lines, and the raw unit file content. Press =y= to yank
+  the selected path, =r= to reload, and =Esc= or =Enter= to return to the System overview.
 - *Closure sizes* — loaded in the background through =nix path-info --json -r -s -S=; cached once
   per store path and shared across generations, tabs, and reloads.
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
@@ -40,18 +59,23 @@ read-only System and Devenv overviews, and includes a help overlay and yank-path
   packages highlighted and a signed closure-size delta. On the Devenv tab, =c= or =Enter= opens
   the environment overview instead of comparing closures.
 - *Fuzzy search* — press =/=, type a query, and filter the active tab live. Generation number,
-  kind, date, markers, and store path are searchable.
+  kind, date, markers, and store path are searchable. Overview views (System, Home Manager, and
+  Devenv) support case-insensitive substring filtering with =/= as well; =Esc= clears the overview
+  filter before closing the view.
 - *GC roots* — press =R= for a read-only filesystem walk of =/nix/var/nix/gcroots= grouped by
   System, Home, Profile, Devenv, and Other; dangling roots are marked explicitly.
-- *Why-depends* — from a generation or a GC root, press =w=, enter a store path or package, and
-  inspect the =nix why-depends= tree. Missing dependencies and command errors are shown clearly.
+- *Why-depends* — from a generation, a GC root, or a package row in the System or Home Manager
+  overview, press =w= to inspect the =nix why-depends= tree. On list and GC root views this opens
+  the prompt for a store path or package; in overviews it uses the generation root and selected
+  package path immediately. Missing dependencies and command errors are shown clearly.
 - *Reclaim estimate* — press =e= for a read-only summary of old System/Home generations and an
   estimated reclaimable upper bound. Current and booted generations are excluded; sizes still
   loading are shown as pending. Shared closures are counted per generation, so actual GC savings
   may be lower.
 - *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
   generation store path in list tabs (Devenv project path on the Devenv tab), selected path in the
-  System or Devenv overview, resolved target path for GC roots, and store path for reclaim rows.
+  System, Home Manager, Devenv, or unit detail overviews, resolved target path for GC roots, and
+  store path for reclaim rows.
 - *Help overlay* — press =?= from any view for the scrollable key-binding and read-only reference;
   =Esc=, =h=, or =?= closes it and returns to the previous view.
 - *Config* — optional TOML file overrides profile directories; invalid configuration displays a
@@ -67,7 +91,12 @@ read-only System and Devenv overviews, and includes a help overlay and yank-path
   root files as a side effect.
 - External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
   =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
-- System overview only reads files and links under the selected generation store path.
+- System overview and systemd unit detail only read files and links under the selected generation
+  store path.
+- Home Manager overview only reads files and links under the selected Home generation store path
+  and its =home-path= / =home-files= links.
+- Embedded Home Manager generations are discovered by scanning system generation
+  =home-manager-<user>.service= units; standalone profile links are still checked first.
 - Devenv environment overview only reads project files and links under =.devenv= and =devenv.nix=.
 - Reclaim estimate is informational only; it never deletes generations or invokes GC.
 - Yank only emits an OSC 52 clipboard escape sequence to the terminal; no files are written.
@@ -82,7 +111,8 @@ read-only System and Devenv overviews, and includes a help overlay and yank-path
   stays usable for listing generations, fuzzy search, and GC roots, and shows the Nix error for
   features that need it.
 - Optional: Home Manager profile links under the standard locations or directories configured in
-  the config file.
+  the config file. Home Manager embedded as a NixOS module is detected automatically from the
+  system generations, even when no standalone Home Manager profile links exist.
 
 * Install and run
 
@@ -147,7 +177,7 @@ profile directories.
 | =Enter=         | Keep search filter (in search prompt) or compare              |
 | =Esc=           | Cancel prompt or clear active search filter                   |
 | =Space=         | Mark/unmark the selected generation for comparison            |
-| =o=             | Open System overview for the selected System generation        |
+| =o=             | Open overview for the selected System/Home/Devenv generation  |
 | =c=             | Open comparison view                                          |
 | =w=             | Why-depends prompt for the selected generation                |
 | =R=             | Open GC roots view                                            |
@@ -165,9 +195,60 @@ profile directories.
 | =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
 | =g= =g= / =G=   | Top / bottom                                                  |
 | =Home= / =End=  | Top / bottom                                                  |
+| =/=             | Filter overview rows (case-insensitive substring)             |
+| =w=             | Why-depends from selected package row                         |
+| =Enter=         | Open systemd unit detail for selected unit row                |
 | =y=             | Yank selected path (system, kernel, package, env path, etc.)  |
 | =r=             | Reload the System overview                                    |
-| =Esc= / =o= / =c= / =h= / =Left= | Return to the generation list       |
+| =Esc=           | Clear filter first, else return to the generation list        |
+| =o= / =c= / =h= / =Left= | Return to the generation list                       |
+| =?=             | Open help overlay                                             |
+| =q=             | Quit                                                          |
+
+** Home Manager overview view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move selected item                                           |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =/=             | Filter overview rows (case-insensitive substring)             |
+| =w=             | Why-depends from selected package row                         |
+| =y=             | Yank selected path (generation, home path, unit, package, etc.) |
+| =r=             | Reload the Home Manager overview                              |
+| =Esc=           | Clear filter first, else return to the generation list        |
+| =o= / =c= / =h= / =Left= | Return to the generation list                       |
+| =?=             | Open help overlay                                             |
+| =q=             | Quit                                                          |
+
+** Devenv overview view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move selected item                                           |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =/=             | Filter overview rows (case-insensitive substring)             |
+| =y=             | Yank selected path (paths, apps, env, dirs, roots)            |
+| =r=             | Reload the Devenv overview                                    |
+| =Esc=           | Clear filter first, else return to the generation list        |
+| =c= / =o= / =h= / =Left= | Return to the generation list                       |
+| =?=             | Open help overlay                                             |
+| =q=             | Quit                                                          |
+
+** Systemd unit detail view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move selected item                                           |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =y=             | Yank selected path                                           |
+| =r=             | Reload the unit detail                                        |
+| =Esc= / =Enter= | Return to the System overview                                 |
 | =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
@@ -273,14 +354,21 @@ this exact format; see =fixtures/config-hm-example.toml=.
 * Error handling and limitations
 
 - Missing Home Manager profile directories produce a clear message; the System and Devenv tabs
-  remain usable. An empty Devenv tab simply reports that no devenv environments were found.
+  remain usable. If standalone Home Manager profile links are absent or contain no generations,
+  nixgen falls back to embedded Home Manager units in the System generations. An empty Devenv tab
+  simply reports that no devenv environments were found.
 - A disabled =nix-command= experimental feature produces the underlying Nix error for closure
   sizes, comparisons, and why-depends. Listing, fuzzy search, and GC roots still work.
 - Unreadable or dangling profile/root paths never panic; they are shown as errors, skipped, or
   labeled =dangling=.
 - Closure sizes are queried per unique generation store path. Large closures can take a few seconds;
-  pending cells show =…= until the background worker finishes. System overview reads generation
-  files synchronously on demand and can be reloaded with =r=.
+  pending cells show =…= until the background worker finishes. System, Home Manager, Devenv, and
+  unit detail overviews read generation files synchronously on demand and can be reloaded with =r=.
+- Embedded Home Manager generations are deduplicated by Home generation store path and labeled with
+  the newest system generation number/date; =current= and =booted= are derived from the current and
+  booted system generation's Home Manager service path.
+- Overview search is a case-insensitive substring match over displayed row fields rather than the
+  fuzzy matcher used by the generation lists.
 - Reclaim estimate sums closure sizes of old System/Home generations; because closures overlap, it
   is an upper bound rather than an exact GC savings number. Pending sizes are reported explicitly.
 - Yank uses OSC 52; terminals that disable clipboard writes will ignore the sequence. nixgen itself
@@ -322,3 +410,5 @@ Fixtures currently include:
 - =fixtures/store-diff-592-603.txt=, =fixtures/store-diff-602-603.txt=, =fixtures/store-diff-same.txt=
 - =fixtures/why-depends-system-bash.txt=, =fixtures/why-depends-not-dep.txt=
 - =fixtures/config-hm-example.toml=
+- =fixtures/bootspec-example.json=, =fixtures/hm-putter-example.json=,
+  =fixtures/unit-home-manager.service=, =fixtures/unit-sshd.service=

@@ -926,6 +926,42 @@ priv fn sample_system_overview() -> nixgen.model.SystemOverview {
             nixgen.model.DevenvProfileDir { name: "bin", path: "/nix/store/sys-system-path/bin", count: 1418u64 },
             nixgen.model.DevenvProfileDir { name: "lib", path: "/nix/store/sys-system-path/lib", count: 356u64 },
         ]
+        boot_label: "NixOS Axolotl 27.05 (Linux 7.3.6-zen1)"
+        specialisations: [
+            nixgen.model.SystemSpecialisation { name: "minimal", path: "/nix/store/spec-minimal-system", label: "NixOS minimal" },
+        ]
+    }
+}
+
+priv fn sample_home_overview() -> nixgen.model.HomeOverview {
+    nixgen.model.HomeOverview {
+        store_path: "/nix/store/hash605-home-manager-generation"
+        user: "abu_jandal"
+        hm_version: "27.05"
+        gen_version: "1"
+        home_path: "/nix/store/hp-home-manager-path"
+        home_files_path: "/nix/store/hf-home-manager-files"
+        command_count: 25u64
+        packages: [
+            nixgen.model.SystemPackage { name: "neovim", commands: 1u64, path: "/nix/store/aaa-neovim" },
+            nixgen.model.SystemPackage { name: "ripgrep", commands: 1u64, path: "/nix/store/bbb-ripgrep" },
+        ]
+        units: [
+            nixgen.model.SystemUnit { name: "dms.service", kind: "service", wanted_by: "graphical-session.target" },
+            nixgen.model.SystemUnit { name: "agentmemory.service", kind: "service", wanted_by: "default.target" },
+        ]
+        env: [
+            nixgen.model.DevenvEnvVar { key: "EDITOR", value: "nvim", source: "hm-session-vars" },
+            nixgen.model.DevenvEnvVar { key: "JAVA_HOME", value: "/nix/store/jdk", source: "hm-session-vars" },
+        ]
+        profile_dirs: [
+            nixgen.model.DevenvProfileDir { name: "bin", path: "/nix/store/hp-home-manager-path/bin", count: 880u64 },
+            nixgen.model.DevenvProfileDir { name: "share", path: "/nix/store/hp-home-manager-path/share", count: 100u64 },
+        ]
+        files: [
+            nixgen.model.HomeFile { target: "/home/abu_jandal/.config/fish/config.fish", source: "/nix/store/hf/config.fish" },
+            nixgen.model.HomeFile { target: "/home/abu_jandal/.config/systemd/user/dms.service", source: "/nix/store/hf/dms.service" },
+        ]
     }
 }
 
@@ -953,6 +989,7 @@ test "system overview opens from o and renders metadata, units, env and packages
             error: ""
             selected: 0u64
             scroll: 0u64
+            search: ""
         }
         let app = tui.TestApp.new<Msg>(130, 50)
         app.draw { mut v => draw(mut st, mut v) }
@@ -973,6 +1010,10 @@ test "system overview opens from o and renders metadata, units, env and packages
         assert app.contains("PROFILE LAYOUT (2)")
         assert app.contains("cmdline")
         assert app.contains("quiet splash root=fstab")
+        assert app.contains("boot label")
+        assert app.contains("NixOS Axolotl 27.05 (Linux 7.3.6-zen1)")
+        assert app.contains("SPECIALISATIONS (1)")
+        assert app.contains("NixOS minimal → /nix/store/spec-minimal-system")
         let j: u32 = 'j'
         let _ = handle_key(mut st, j, 0)
         let y: u32 = 'y'
@@ -985,15 +1026,25 @@ test "system overview opens from o and renders metadata, units, env and packages
     }
 }
 
-test "o only opens overview on System tab" {
+test "o opens overview on Home and Devenv tabs" {
     provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
         let st = State.new()
         st.tab = .Home
-        st.home.push(sample_generation(.Home, 1u64, false, false))
+        st.home.push(sample_generation(.Home, 5u64, false, false))
         let o: u32 = 'o'
         let _ = handle_key(mut st, o, 0)
+        assert st.view is .HomeInfo
+        assert st.home_info.label == "Home #5"
+        assert st.home_info.error.contains("Home Manager generation store path not found")
+        st.view = .List
+        st.tab = .Devenv
+        st.devenv.push(sample_generation(.Devenv, 1u64, false, false))
+        let _ = handle_key(mut st, o, 0)
+        assert st.view is .DevenvInfo
+        assert st.devenv_info.error.contains("No .devenv directory")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
         assert st.view is .List
-        assert st.status.contains("only available on the System tab")
     }
 }
 
@@ -1026,6 +1077,206 @@ priv fn sample_devenv_overview() -> nixgen.model.DevenvOverview {
     }
 }
 
+test "home overview renders packages, units, env, files and supports search" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.view = .HomeInfo
+        let overview = sample_home_overview()
+        let store_path = overview.store_path.clone()
+        let version = overview.hm_version.clone()
+        let commands = overview.command_count
+        let rows = build_home_info_rows(overview)
+        st.home_info = HomeInfoView {
+            store_path
+            label: "Home #605"
+            version
+            commands
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+            search: ""
+        }
+        let app = tui.TestApp.new<Msg>(130, 50)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Home Manager overview")
+        assert app.contains("Home #605")
+        assert app.contains("PKGS")
+        assert app.contains("SYSTEMD USER UNITS (2)")
+        assert app.contains("dms.service")
+        assert app.contains("graphical-session.target")
+        assert app.contains("ENVIRONMENT (2)")
+        assert app.contains("EDITOR")
+        assert app.contains("hm-session-vars")
+        assert app.contains("COMMAND PACKAGES (2 · 25 commands)")
+        assert app.contains("neovim")
+        assert app.contains("PROFILE LAYOUT (2)")
+        assert app.contains("HOME FILES (2)")
+        assert app.contains("/home/abu_jandal/.config/fish/config.fish")
+        assert app.contains("/nix/store/hf/config.fish")
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "dms".chars() { let _ = handle_key(mut st, c, 0) }
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        assert st.home_info.search == "dms"
+        let app2 = tui.TestApp.new<Msg>(130, 50)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("dms.service")
+        assert !app2.contains("EDITOR")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.home_info.search == ""
+        assert st.view is .HomeInfo
+    }
+}
+
+test "devenv overview search filters rows and escape clears it" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.view = .DevenvInfo
+        let rows = build_devenv_info_rows(sample_devenv_overview())
+        st.devenv_info = DevenvInfoView {
+            project: "/home/u/project/satrix"
+            label: "satrix"
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+            search: ""
+        }
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "postgres".chars() { let _ = handle_key(mut st, c, 0) }
+        assert st.devenv_info.search == "postgres"
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        assert st.mode is .Normal
+        let app = tui.TestApp.new<Msg>(130, 44)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("postgres")
+        assert !app.contains("RUST_BACKTRACE")
+        assert !app.contains("cargo")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.devenv_info.search == ""
+        assert st.view is .DevenvInfo
+        let app2 = tui.TestApp.new<Msg>(130, 44)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("RUST_BACKTRACE")
+        assert app2.contains("cargo")
+    }
+}
+
+test "system overview why-depends from selected package row" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.view = .SystemInfo
+        let overview = sample_system_overview()
+        let store_path = overview.store_path.clone()
+        let version = overview.nixos_version.clone()
+        let commands = overview.command_count
+        let rows = build_system_info_rows(overview)
+        st.system_info = SystemInfoView {
+            store_path
+            label: "System #605"
+            version
+            commands
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+            search: ""
+        }
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "coreutils".chars() { let _ = handle_key(mut st, c, 0) }
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.view is .Why
+        assert st.why.back is .SystemInfo
+        assert st.why.root_path == "/nix/store/hash605-nixos-system"
+        assert st.why.dependency == "/nix/store/aaa-coreutils"
+        let reqs = take_why_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].root_path == "/nix/store/hash605-nixos-system"
+        assert reqs[0].dependency == "/nix/store/aaa-coreutils"
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .SystemInfo
+        assert st.system_info.search == "coreutils"
+    }
+}
+
+test "system overview enter opens selected unit detail" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.view = .SystemInfo
+        let overview = sample_system_overview()
+        let store_path = overview.store_path.clone()
+        let version = overview.nixos_version.clone()
+        let commands = overview.command_count
+        let rows = build_system_info_rows(overview)
+        st.system_info = SystemInfoView {
+            store_path
+            label: "System #605"
+            version
+            commands
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+            search: ""
+        }
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        for c in "sshd.service".chars() { let _ = handle_key(mut st, c, 0) }
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        let _ = handle_key(mut st, enter, 0)
+        assert st.view is .UnitDetail
+        assert st.unit_detail.unit_name == "sshd.service"
+        assert st.unit_detail.error.len() > 0
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .SystemInfo
+    }
+}
+
+test "unit detail renders parsed fields and raw file" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/unit-sshd.service")?
+        let detail = nixgen.model.parse_unit_file(text)
+        detail.unit_name = "sshd.service"
+        detail.unit_path = "/etc/systemd/system/sshd.service"
+        detail.source_path = "/nix/store/unit-sshd/sshd.service"
+        let rows = build_unit_detail_rows(detail)
+        let st = State.new()
+        st.view = .UnitDetail
+        st.unit_detail = UnitDetailView {
+            store_path: "/nix/store/sys"
+            unit_name: "sshd.service"
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+        }
+        let app = tui.TestApp.new<Msg>(130, 50)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Unit detail")
+        assert app.contains("SSH Daemon")
+        assert app.contains("ExecStart")
+        assert app.contains("/nix/store/openssh/bin/sshd")
+        assert app.contains("network.target")
+        assert app.contains("WantedBy")
+        assert app.contains("multi-user.target")
+        assert app.contains("FILE CONTENT")
+        assert app.contains("LOCALE_ARCHIVE")
+    }
+}
+
 test "devenv overview renders apps, services, processes, env and roots" {
     provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
         let st = State.new()
@@ -1038,6 +1289,7 @@ test "devenv overview renders apps, services, processes, env and roots" {
             error: ""
             selected: 0u64
             scroll: 0u64
+            search: ""
         }
         let app = tui.TestApp.new<Msg>(130, 44)
         app.draw { mut v => draw(mut st, mut v) }

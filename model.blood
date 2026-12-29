@@ -37,6 +37,7 @@ pub struct Generation {
     pub closure_size: Option<u64> = .None
     pub unique_size: Option<u64> = .None
     pub project: str = ""
+    pub origin: str = ""
 }
 
 /// Parses `system-12-link` / `home-manager-5-link` for the matching kind.
@@ -662,6 +663,257 @@ pub fn DevenvConfigInfo.new() -> DevenvConfigInfo {
     }
 }
 
+/// One managed file target from a Home Manager generation's putter.json.
+@derive(Eq, Show)
+pub struct HomeFile {
+    pub target: str
+    pub source: str
+}
+
+/// Read-only overview data extracted from one Home Manager generation store path.
+@derive(Eq, Show)
+pub struct HomeOverview {
+    pub store_path: str
+    pub user: str
+    pub hm_version: str
+    pub gen_version: str
+    pub home_path: str
+    pub home_files_path: str
+    pub command_count: u64
+    pub packages: Vec<SystemPackage>
+    pub units: Vec<SystemUnit>
+    pub env: Vec<DevenvEnvVar>
+    pub profile_dirs: Vec<DevenvProfileDir>
+    pub files: Vec<HomeFile>
+}
+
+pub fn HomeOverview.new() -> HomeOverview {
+    HomeOverview {
+        store_path: ""
+        user: ""
+        hm_version: ""
+        gen_version: ""
+        home_path: ""
+        home_files_path: ""
+        command_count: 0u64
+        packages: Vec.new<SystemPackage>()
+        units: Vec.new<SystemUnit>()
+        env: Vec.new<DevenvEnvVar>()
+        profile_dirs: Vec.new<DevenvProfileDir>()
+        files: Vec.new<HomeFile>()
+    }
+}
+
+/// Embedded Home Manager reference extracted from a systemd service unit.
+@derive(Eq, Show)
+pub struct EmbeddedHomeManager {
+    pub user: str
+    pub store_path: str
+}
+
+/// One named NixOS specialisation linked under a system generation.
+@derive(Eq, Show)
+pub struct SystemSpecialisation {
+    pub name: str
+    pub path: str
+    pub label: str
+}
+
+/// Parsed systemd unit metadata for the read-only unit detail view.
+@derive(Eq, Show)
+pub struct UnitDetail {
+    pub unit_name: str
+    pub unit_path: str
+    pub source_path: str
+    pub description: str
+    pub service_type: str
+    pub user: str
+    pub exec_start: Vec<str>
+    pub exec_stop: Vec<str>
+    pub exec_reload: Vec<str>
+    pub after: Vec<str>
+    pub before: Vec<str>
+    pub wants: Vec<str>
+    pub requires_units: Vec<str>
+    pub wanted_by: Vec<str>
+    pub environment: Vec<str>
+    pub raw_lines: Vec<str>
+}
+
+pub fn UnitDetail.new() -> UnitDetail {
+    UnitDetail {
+        unit_name: ""
+        unit_path: ""
+        source_path: ""
+        description: ""
+        service_type: ""
+        user: ""
+        exec_start: Vec.new<str>()
+        exec_stop: Vec.new<str>()
+        exec_reload: Vec.new<str>()
+        after: Vec.new<str>()
+        before: Vec.new<str>()
+        wants: Vec.new<str>()
+        requires_units: Vec.new<str>()
+        wanted_by: Vec.new<str>()
+        environment: Vec.new<str>()
+        raw_lines: Vec.new<str>()
+    }
+}
+
+/// Parses a NixOS bootspec file and returns its boot label, if present.
+pub fn parse_boot_label(text: str) -> str {
+    if text.trim().len() == 0 { return "" }
+    let cursor = std.json.Cursor.new(text)
+    try {
+        let c = cursor
+        loop {
+            match c.next_field()? {
+                .None => break,
+                .Some(f) => {
+                    if f.key_eq("org.nixos.bootspec.v1") {
+                        match f.value.opt_str("label")? {
+                            .Some(label) => return label.clone(),
+                            .None => (),
+                        }
+                    }
+                },
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => return "",
+    }
+    ""
+}
+
+/// Parses putter.json managed file entries from a Home Manager generation.
+pub fn parse_home_manifest(text: str) -> Vec<HomeFile> {
+    let out = Vec.new<HomeFile>()
+    if text.trim().len() == 0 { return out }
+    let cursor = std.json.Cursor.new(text)
+    try {
+        let c = cursor
+        loop {
+            match c.next_field()? {
+                .None => break,
+                .Some(f) => {
+                    if f.key_eq("files") {
+                        let arr = f.value
+                        loop {
+                            match arr.next_elem()? {
+                                .None => break,
+                                .Some(e) => {
+                                    match e.opt_str("target")? {
+                                        .Some(target) => {
+                                            let source = e.opt_str("source")? ?? ""
+                                            out.push(HomeFile { target: target.clone(), source: source.clone() })
+                                        },
+                                        .None => (),
+                                    }
+                                },
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => out.clear(),
+    }
+    out
+}
+
+pub fn sort_home_files(mut files: Vec<HomeFile>) {
+    files.sort_by { a, b => a.target.cmp(b.target) }
+}
+
+/// Extracts the Home Manager user and generation path from a systemd service unit.
+pub fn parse_home_manager_service(unit_name: str, text: str) -> Option<EmbeddedHomeManager> {
+    let user = ""
+    let generation = ""
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("User=") {
+            user = line[5..].trim().clone()
+        } else if line.starts_with("ExecStart=") {
+            let rest = line[10..].trim()
+            for tok in rest.split(" ") {
+                if tok.len() == 0 { continue }
+                if tok.starts_with("/nix/store/") && tok.ends_with("-home-manager-generation") {
+                    generation = tok.clone()
+                }
+            }
+        }
+    }
+    if user.len() == 0 {
+        let prefix = "home-manager-"
+        let suffix = ".service"
+        if unit_name.starts_with(prefix) && unit_name.ends_with(suffix) && unit_name.len() > prefix.len() + suffix.len() {
+            user = unit_name[prefix.len()..unit_name.len() - suffix.len()].clone()
+        }
+    }
+    if generation.len() == 0 { return .None }
+    .Some(EmbeddedHomeManager {
+        user
+        store_path: generation
+    })
+}
+
+priv fn push_dep_tokens(mut out: Vec<str>, value: str) {
+    for tok in value.split(" ") {
+        if tok.len() == 0 { continue }
+        push_str_unique(mut out, tok)
+    }
+}
+
+/// Parses the unit file sections relevant to the read-only unit detail view.
+pub fn parse_unit_file(text: str) -> UnitDetail {
+    let detail = UnitDetail.new()
+    let section = ""
+    for raw in text.lines() {
+        detail.raw_lines.push(raw.clone())
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") && line.ends_with("]") && line.len() >= 2 {
+            section = line[1..line.len() - 1].clone()
+            continue
+        }
+        let eq = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == 61u8 { eq = i; break }
+        }
+        if eq == line.len() || eq == 0 { continue }
+        let key = line[..eq].trim()
+        let value = line[eq + 1..].trim()
+        if key == "Description" && section == "Unit" {
+            detail.description = value.clone()
+        } else if key == "Type" && (section == "Service" || section == "Socket") {
+            detail.service_type = value.clone()
+        } else if key == "User" {
+            detail.user = value.clone()
+        } else if key == "ExecStart" {
+            push_str_unique(mut detail.exec_start, value)
+        } else if key == "ExecStop" {
+            push_str_unique(mut detail.exec_stop, value)
+        } else if key == "ExecReload" {
+            push_str_unique(mut detail.exec_reload, value)
+        } else if key == "After" {
+            push_dep_tokens(mut detail.after, value)
+        } else if key == "Before" {
+            push_dep_tokens(mut detail.before, value)
+        } else if key == "Wants" {
+            push_dep_tokens(mut detail.wants, value)
+        } else if key == "Requires" {
+            push_dep_tokens(mut detail.requires_units, value)
+        } else if key == "WantedBy" {
+            push_dep_tokens(mut detail.wanted_by, value)
+        } else if key == "Environment" {
+            push_str_unique(mut detail.environment, value)
+        }
+    }
+    detail
+}
+
 /// Extracts the top-level `/nix/store/<name>` root from a path inside a store package.
 pub fn store_root(target: str) -> str {
     let prefix = "/nix/store/"
@@ -811,6 +1063,11 @@ pub fn parse_set_environment(text: str) -> Vec<DevenvEnvVar> {
     parse_env_text(text, "set-environment", false)
 }
 
+/// Parses exported session variables from Home Manager's hm-session-vars.sh.
+pub fn parse_hm_session_vars(text: str) -> Vec<DevenvEnvVar> {
+    parse_env_text(text, "hm-session-vars", false)
+}
+
 priv fn identifier_after(line: str, token: str) -> Option<str> {
     let at = try { std.text.find(line, token)? } catch {
         std.NotFound { .. } => return .None,
@@ -945,6 +1202,8 @@ pub struct SystemOverview {
     pub units: Vec<SystemUnit>
     pub env: Vec<DevenvEnvVar>
     pub profile_dirs: Vec<DevenvProfileDir>
+    pub boot_label: str
+    pub specialisations: Vec<SystemSpecialisation>
 }
 
 pub fn SystemOverview.new() -> SystemOverview {
@@ -968,6 +1227,8 @@ pub fn SystemOverview.new() -> SystemOverview {
         units: Vec.new<SystemUnit>()
         env: Vec.new<DevenvEnvVar>()
         profile_dirs: Vec.new<DevenvProfileDir>()
+        boot_label: ""
+        specialisations: Vec.new<SystemSpecialisation>()
     }
 }
 

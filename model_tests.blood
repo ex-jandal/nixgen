@@ -390,6 +390,74 @@ test "set-environment parser keeps exported system variables" {
     }
 }
 
+test "parses boot label from real bootspec fixture" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/bootspec-example.json")?
+        assert parse_boot_label(text) == "NixOS Axolotl 27.05.20261201.c555305 (Linux 7.3.6-zen1)"
+        assert parse_boot_label("") == ""
+        assert parse_boot_label("not json") == ""
+        assert parse_boot_label("{\"other\": {}}") == ""
+    }
+}
+
+test "parses Home Manager putter manifest" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/hm-putter-example.json")?
+        let files = parse_home_manifest(text)
+        assert files.len() == 2
+        sort_home_files(mut files)
+        assert files[0].target == "/home/abu_jandal/.config/fish/config.fish"
+        assert files[0].source == "/nix/store/aaa-home-manager-files/.config/fish/config.fish"
+        assert files[1].target.contains("dms.service")
+        assert parse_home_manifest("bad").len() == 0
+    }
+}
+
+test "parses embedded Home Manager service unit" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/unit-home-manager.service")?
+        let parsed = parse_home_manager_service("home-manager-abu_jandal.service", text)
+        assert parsed == .Some(EmbeddedHomeManager {
+            user: "abu_jandal"
+            store_path: "/nix/store/2xl0l1vnhhhsqhnpjc8wfi07lr4l34v4-home-manager-generation"
+        })
+        let from_name = parse_home_manager_service("home-manager-alice.service", text)
+        assert from_name == .Some(EmbeddedHomeManager {
+            user: "abu_jandal"
+            store_path: "/nix/store/2xl0l1vnhhhsqhnpjc8wfi07lr4l34v4-home-manager-generation"
+        })
+        assert parse_home_manager_service("home-manager-x.service", "[Service]\nUser=x\n").is_none()
+    }
+}
+
+test "parses unit file dependencies and exec commands" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/unit-sshd.service")?
+        let detail = parse_unit_file(text)
+        assert detail.description == "SSH Daemon"
+        assert detail.service_type == "notify-reload"
+        assert detail.user == "sshd"
+        assert detail.exec_start.len() == 1
+        assert detail.exec_start[0].contains("/nix/store/openssh/bin/sshd")
+        assert detail.after.len() == 2
+        assert detail.after[0] == "network.target"
+        assert detail.wants.len() == 1
+        assert detail.wanted_by.len() == 1
+        assert detail.wanted_by[0] == "multi-user.target"
+        assert detail.environment.len() == 1
+        assert detail.raw_lines.len() > 10
+    }
+}
+
+test "hm session vars parser keeps exported variables" {
+    let text = "# comment\nexport __HM_SESS_VARS_SOURCED=1\nexport EDITOR=\"nvim\"\nexport JAVA_HOME=\"/nix/store/jdk\"\nexport EMPTY=\"\"\n"
+    let vars = parse_hm_session_vars(text)
+    assert vars.len() == 2
+    assert has_env_key(vars.view_of(), "EDITOR")
+    assert has_env_key(vars.view_of(), "JAVA_HOME")
+    assert !has_env_key(vars.view_of(), "__HM_SESS_VARS_SOURCED")
+}
+
 test "system package roots and unit helpers" {
     assert store_root("/nix/store/0123456789abcdefghijklmnopqrstuv-coreutils-9.12/bin/ls") == "/nix/store/0123456789abcdefghijklmnopqrstuv-coreutils-9.12"
     assert store_root("/tmp/local/bin/tool") == ""
