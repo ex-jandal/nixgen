@@ -1,0 +1,7 @@
+blood: ∅ → 0.0.26, 0.0.26-fish
+blood-lld: ∅ → 21.1.8, 21.1.8-fish
+blood-skill-nix-managed: ∅ → 0.0.26, [31;1m2.2 MiB[0m
+blood-unwrapped: ∅ → 0.0.26, [31;1m260.2 MiB[0m
+clang-wrapper: [31;1m9.6 MiB[0m
+lld-wrapper: ∅ → 21.1.8, [31;1m31.1 KiB[0m
+wasmtime: ∅ → 51.0.0, 51.0.0-fish, [31;1m68.0 MiB[0m

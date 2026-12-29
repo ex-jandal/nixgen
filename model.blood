@@ -227,3 +227,93 @@ pub fn has_path(paths: [str], path: str) -> bool {
     }
     false
 }
+
+/// How a line from `nix store diff-closures` changed a package.
+@derive(Copy, Eq, Show)
+pub enum DiffKind {
+    Added
+    Removed
+    Changed
+}
+
+/// One parsed closure-diff line.
+@derive(Eq, Show)
+pub struct DiffLine {
+    pub text: str
+    pub kind: DiffKind
+}
+
+pub fn DiffLine.marker(d: DiffLine) -> str {
+    match d.kind {
+        .Added => "+"
+        .Removed => "-"
+        .Changed => "~"
+    }
+}
+
+priv fn strip_ansi(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        if s.byte(i) == 27u8 {
+            if i > start { out.push(s[start..i]) }
+            i = i + 1
+            if i < n && s.byte(i) == 91u8 {
+                i = i + 1
+                while i < n {
+                    let b = s.byte(i)
+                    i = i + 1
+                    if b >= 64u8 && b <= 126u8 { break }
+                }
+            } else if i < n {
+                i = i + 1
+            }
+            start = i
+        } else {
+            i = i + 1
+        }
+    }
+    if start < n { out.push(s[start..]) }
+    out
+}
+
+/// Splits real `nix store diff-closures` text into classified non-empty lines,
+/// stripping the ANSI color sequences the command embeds in its output.
+pub fn parse_diff_lines(text: str) -> Vec<DiffLine> {
+    let out = Vec.new<DiffLine>()
+    for raw in text.lines() {
+        let line = strip_ansi(raw).trim()
+        if line.len() == 0 { continue }
+        let kind: DiffKind = if line.contains("∅ →") {
+            .Added
+        } else if line.contains("→ ∅") {
+            .Removed
+        } else {
+            .Changed
+        }
+        out.push(DiffLine { text: line.clone(), kind })
+    }
+    out
+}
+
+/// Picks `(from_index, to_index)` into a newest-first generation slice.
+/// Indices point from the older generation (`from`) to the newer one (`to`).
+pub fn choose_compare_pair(count: u64, selected: u64, mark_index: Option<u64>) -> Option<(u64, u64)> {
+    if count < 2 { return .None }
+    let sel = if selected >= count { count - 1 } else { selected }
+    if mark_index is .Some(m) {
+        if m < count && m != sel {
+            if m > sel { return .Some((m, sel)) }
+            return .Some((sel, m))
+        }
+    }
+    if sel == 0 { .Some((1, 0)) } else { .Some((sel, 0)) }
+}
+
+/// Signed human-readable difference between two closure sizes.
+pub fn format_size_delta(from: u64, to: u64) -> str {
+    if to == from { return "0 B" }
+    if to > from { "+${format_size(to - from)}" } else { "-${format_size(from - to)}" }
+}

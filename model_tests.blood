@@ -95,3 +95,63 @@ test "has_path checks string slices" {
     assert !has_path(paths.view_of(), "/c")
     assert !has_path([], "/c")
 }
+
+test "parses real diff-closures fixture with added, changed and removed lines" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/store-diff-592-603.txt")?
+        let lines = parse_diff_lines(text)
+        assert lines.len() == 9
+        let added = 0u64
+        let changed = 0u64
+        let removed = 0u64
+        for l in lines {
+            match l.kind {
+                .Added => added = added + 1
+                .Changed => changed = changed + 1
+                .Removed => removed = removed + 1
+            }
+        }
+        assert added == 6
+        assert changed == 2
+        assert removed == 1
+        assert lines[0].text == "blood: ∅ → 0.0.26, 0.0.26-fish"
+        assert DiffLine.marker(lines[0]) == "+"
+        assert lines[6].text == "omp: 19.8.6, 19.8.6-fish → 19.8.14, 19.8.14-fish, 54.3 MiB"
+        assert DiffLine.marker(lines[6]) == "~"
+        assert lines[8].text == "wine.yml: ε → ∅"
+        assert DiffLine.marker(lines[8]) == "-"
+    }
+}
+
+test "parses small and empty diff-closures fixtures" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/store-diff-602-603.txt")?
+        let lines = parse_diff_lines(text)
+        assert lines.len() == 7
+        let empty = std.sys.Fs.read_text("fixtures/store-diff-same.txt")?
+        assert parse_diff_lines(empty).len() == 0
+        assert parse_diff_lines("  \n\n").len() == 0
+    }
+}
+
+test "chooses compare pairs from selection and mark" {
+    assert choose_compare_pair(0, 0, .None) == .None
+    assert choose_compare_pair(1, 0, .None) == .None
+    assert choose_compare_pair(3, 0, .None) == .Some((1u64, 0u64))
+    assert choose_compare_pair(3, 1, .None) == .Some((1u64, 0u64))
+    assert choose_compare_pair(3, 2, .None) == .Some((2u64, 0u64))
+    assert choose_compare_pair(3, 0, .Some(2u64)) == .Some((2u64, 0u64))
+    assert choose_compare_pair(3, 2, .Some(0u64)) == .Some((2u64, 0u64))
+    assert choose_compare_pair(3, 2, .Some(1u64)) == .Some((2u64, 1u64))
+    assert choose_compare_pair(3, 2, .Some(2u64)) == .Some((2u64, 0u64))
+    assert choose_compare_pair(3, 0, .Some(9u64)) == .Some((1u64, 0u64))
+    assert choose_compare_pair(3, 9, .None) == .Some((2u64, 0u64))
+}
+
+test "formats signed closure size deltas" {
+    assert format_size_delta(100, 100) == "0 B"
+    assert format_size_delta(100, 200) == "+100 B"
+    assert format_size_delta(200, 100) == "-100 B"
+    assert format_size_delta(1024, 2048) == "+1.0 KiB"
+    assert format_size_delta(3u64 * 1024, 1024) == "-2.0 KiB"
+}

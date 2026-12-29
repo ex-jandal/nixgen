@@ -5,6 +5,54 @@ pub enum Msg {
     Reload
     SizeLoaded { store_path: str, size: u64 }
     SizeFailed { store_path: str, message: str }
+    CompareLoaded { id: u64, text: str }
+    CompareFailed { id: u64, message: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum View {
+    List
+    Compare
+}
+
+@derive(Eq, Show)
+pub struct CompareRequest {
+    pub id: u64
+    pub from_store: str
+    pub to_store: str
+}
+
+@derive(Eq, Show)
+pub struct CompareView {
+    pub id: u64
+    pub kind: nixgen.model.Kind
+    pub from_number: u64
+    pub to_number: u64
+    pub from_store: str
+    pub to_store: str
+    pub from_date: str
+    pub to_date: str
+    pub loading: bool
+    pub error: str
+    pub lines: Vec<nixgen.model.DiffLine>
+    pub scroll: u64
+}
+
+pub fn CompareView.new() -> CompareView {
+    CompareView {
+        id: 0u64
+        kind: .System
+        from_number: 0u64
+        to_number: 0u64
+        from_store: ""
+        to_store: ""
+        from_date: ""
+        to_date: ""
+        loading: false
+        error: ""
+        lines: Vec.new<nixgen.model.DiffLine>()
+        scroll: 0u64
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -30,6 +78,11 @@ pub struct State {
     pub pending_sizes: Vec<str>
     pub outbox: Vec<str>
     pub size_error: str
+    pub view: View
+    pub mark_number: Option<u64>
+    pub compare: CompareView
+    pub compare_seq: u64
+    pub compare_outbox: Vec<CompareRequest>
 }
 
 pub fn State.new() -> State {
@@ -49,6 +102,11 @@ pub fn State.new() -> State {
         pending_sizes: Vec.new<str>()
         outbox: Vec.new<str>()
         size_error: ""
+        view: .List
+        mark_number: .None
+        compare: CompareView.new()
+        compare_seq: 0u64
+        compare_outbox: Vec.new<CompareRequest>()
     }
 }
 
@@ -78,6 +136,131 @@ priv fn queue_missing_sizes(mut s: State) {
 /// Takes queued store-path requests for the background size worker.
 pub fn take_requests(mut s: State) -> Vec<str> {
     std.mem.take(mut s.outbox)
+}
+
+/// Takes queued closure-diff requests for the background compare worker.
+pub fn take_compare_requests(mut s: State) -> Vec<CompareRequest> {
+    std.mem.take(mut s.compare_outbox)
+}
+
+priv fn find_index_by_number(gens: [nixgen.model.Generation], number: u64) -> Option<u64> {
+    let n = gens.len()
+    for i in 0..n {
+        if gens[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+priv fn request_compare(mut s: State) {
+    s.compare_seq = s.compare_seq + 1
+    s.compare.id = s.compare_seq
+    s.compare.loading = true
+    s.compare.error = ""
+    s.compare.lines.clear()
+    s.compare.scroll = 0
+    s.compare_outbox.push(CompareRequest {
+        id: s.compare.id
+        from_store: s.compare.from_store.clone()
+        to_store: s.compare.to_store.clone()
+    })
+}
+
+priv fn open_compare(mut s: State) {
+    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
+    let mark_idx: Option<u64> = match s.mark_number {
+        .Some(n) => find_index_by_number(gens, n),
+        .None => .None,
+    }
+    match nixgen.model.choose_compare_pair(gens.len(), s.selected, mark_idx) {
+        .None => {
+            s.status = "Need at least two generations to compare"
+        },
+        .Some((from_idx, to_idx)) => {
+            let a = gens[from_idx]
+            let b = gens[to_idx]
+            let from_number = a.number
+            let to_number = b.number
+            let from_store = a.store_path.clone()
+            let to_store = b.store_path.clone()
+            let from_date = a.date.clone()
+            let to_date = b.date.clone()
+            s.compare = CompareView {
+                id: s.compare_seq
+                kind: s.tab
+                from_number
+                to_number
+                from_store
+                to_store
+                from_date
+                to_date
+                loading: true
+                error: ""
+                lines: Vec.new<nixgen.model.DiffLine>()
+                scroll: 0u64
+            }
+            request_compare(mut s)
+            s.view = .Compare
+            s.pending_g = false
+            s.status = ""
+        },
+    }
+}
+
+priv fn close_compare(mut s: State) {
+    s.view = .List
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn retry_compare(mut s: State) {
+    if s.compare.from_store.len() > 0 {
+        request_compare(mut s)
+    }
+}
+
+priv fn toggle_mark(mut s: State) {
+    let gens: [nixgen.model.Generation] = if s.tab is .System { s.system.view_of() } else { s.home.view_of() }
+    if s.selected >= gens.len() { return }
+    let number = gens[s.selected].number
+    match s.mark_number {
+        .Some(n) => {
+            if n == number {
+                s.mark_number = .None
+                s.status = "Mark cleared"
+            } else {
+                s.mark_number = .Some(number)
+                s.status = "Marked ${s.tab.label()} generation ${number}"
+            }
+        },
+        .None => {
+            s.mark_number = .Some(number)
+            s.status = "Marked ${s.tab.label()} generation ${number}"
+        },
+    }
+}
+
+priv fn compare_viewport(rows: u64) -> u64 {
+    if rows > 9 { rows - 9 } else { 1 }
+}
+
+priv fn compare_max_scroll(s: State) -> u64 {
+    let vh = compare_viewport(s.rows)
+    let n = s.compare.lines.len()
+    if n <= vh { 0 } else { n - vh }
+}
+
+priv fn scroll_compare_down(mut s: State, amount: u64) {
+    let max = compare_max_scroll(s)
+    let next = s.compare.scroll + amount
+    if next > max { s.compare.scroll = max } else { s.compare.scroll = next }
+}
+
+priv fn scroll_compare_up(mut s: State, amount: u64) {
+    if s.compare.scroll <= amount {
+        s.compare.scroll = 0
+    } else {
+        s.compare.scroll = s.compare.scroll - amount
+    }
 }
 
 priv fn apply_cached_sizes(mut s: State) {
@@ -173,6 +356,7 @@ priv fn switch_tab(mut s: State, kind: nixgen.model.Kind) {
     s.selected = 0
     s.scroll_top = 0
     s.pending_g = false
+    s.mark_number = .None
 }
 
 priv fn move_down(mut s: State, amount: u64) {
@@ -221,6 +405,7 @@ priv fn reload(mut s: State) needs { nixgen.nix.NixBackend } {
     s.system_error = serr
     s.home_error = herr
     s.size_error = ""
+    s.mark_number = .None
     apply_cached_sizes(mut s)
     queue_missing_sizes(mut s)
     clamp_selection(mut s)
@@ -241,26 +426,79 @@ const K_CTRL_D: u32 = 4
 const K_CTRL_U: u32 = 21
 const K_ONE: u32 = '1'
 const K_TWO: u32 = '2'
+const K_C: u32 = 'c'
+const K_SPACE: u32 = ' '
+
+priv fn handle_compare_key(mut s: State, code: u32) -> tui.Action {
+    if s.pending_g && code != K_G {
+        s.pending_g = false
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.compare.scroll = 0
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE || code == K_C {
+        close_compare(mut s)
+        return .Redraw
+    }
+    if code == K_R {
+        retry_compare(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        scroll_compare_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        scroll_compare_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        s.compare.scroll = compare_max_scroll(s)
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.compare.scroll = 0
+        return .Redraw
+    }
+    .None
+}
 
 pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixgen.nix.NixBackend } {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     if code == K_CTRL_D || (ctrl && code == K_D) {
         s.pending_g = false
-        move_down(mut s, half_page(s))
+        if s.view is .Compare {
+            scroll_compare_down(mut s, half_page(s))
+        } else {
+            move_down(mut s, half_page(s))
+        }
         return .Redraw
     }
     if code == K_CTRL_U || (ctrl && code == K_U) {
         s.pending_g = false
-        move_up(mut s, half_page(s))
+        if s.view is .Compare {
+            scroll_compare_up(mut s, half_page(s))
+        } else {
+            move_up(mut s, half_page(s))
+        }
         return .Redraw
     }
     if ctrl {
         return .None
     }
+    if code == K_Q { return .Quit }
+    if s.view is .Compare {
+        return handle_compare_key(mut s, code)
+    }
     if s.pending_g && code != K_G {
         s.pending_g = false
     }
-    if code == K_Q { return .Quit }
     if code == K_J || code == terminal.KEY_DOWN {
         move_down(mut s, 1)
         return .Redraw
@@ -314,6 +552,14 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         reload(mut s)
         return .Redraw
     }
+    if code == K_SPACE {
+        toggle_mark(mut s)
+        return .Redraw
+    }
+    if code == K_C || code == terminal.KEY_ENTER {
+        open_compare(mut s)
+        return .Redraw
+    }
     .None
 }
 
@@ -339,6 +585,22 @@ pub fn update(mut s: State, move msg: Msg) -> tui.Action needs { nixgen.nix.NixB
         },
         .SizeFailed { store_path, message } => {
             apply_failure(mut s, store_path, message)
+            .Redraw
+        },
+        .CompareLoaded { id, text } => {
+            if id == s.compare.id {
+                s.compare.loading = false
+                s.compare.error = ""
+                s.compare.lines = nixgen.model.parse_diff_lines(text)
+            }
+            .Redraw
+        },
+        .CompareFailed { id, message } => {
+            if id == s.compare.id {
+                s.compare.loading = false
+                s.compare.error = message
+                s.compare.lines.clear()
+            }
             .Redraw
         },
     }
@@ -385,10 +647,149 @@ pub fn size_worker(
     }
 }
 
-pub fn draw(mut s: State, mut v: tui.View<Msg>) {
+/// Background worker: runs `nix store diff-closures` off the UI thread and wakes the UI.
+pub fn compare_worker(
+    req_ch: std.sync.Channel<CompareRequest>,
+    out: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+) needs { std.sys.Process, terminal.TermWakeSys } {
+    loop {
+        let req = try { std.sync.Channel.recv(req_ch)? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        let msg: Msg = try {
+            let text = nixgen.nix.fetch_diff_closures(req.from_store, req.to_store)?
+            Msg.CompareLoaded { id: req.id, text }
+        } catch {
+            nixgen.nix.NixError { message } => Msg.CompareFailed { id: req.id, message },
+        }
+        if !send_msg(out, waker, move msg) { break }
+    }
+}
+
+priv fn size_label(s: State, path: str) -> str {
+    match nixgen.model.SizeCache.get(s.cache, path) {
+        .Some(bytes) => nixgen.model.format_size(bytes),
+        .None => if nixgen.model.has_path(s.pending_sizes.view_of(), path) { "…" } else { "--" },
+    }
+}
+
+priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
     let th = v.theme()
+    let list_h = compare_viewport(s.rows)
+    let n_lines = s.compare.lines.len()
+    if n_lines <= list_h {
+        s.compare.scroll = 0
+    } else {
+        let max = n_lines - list_h
+        if s.compare.scroll > max { s.compare.scroll = max }
+    }
+    let from_size = nixgen.model.SizeCache.get(s.cache, s.compare.from_store)
+    let to_size = nixgen.model.SizeCache.get(s.cache, s.compare.to_store)
+    let from_sz_text = size_label(s, s.compare.from_store)
+    let to_sz_text = size_label(s, s.compare.to_store)
+    let delta_text = match (from_size, to_size) {
+        (.Some(a), .Some(b)) => if a == b { "no size change" } else { nixgen.model.format_size_delta(a, b) },
+        _ => "sizes pending",
+    }
+    let delta_fg = match (from_size, to_size) {
+        (.Some(a), .Some(b)) => if b > a { th.warn.foreground } else if b < a { th.ok.foreground } else { th.quiet.foreground },
+        _ => th.faint.foreground,
+    }
+    let pos = if n_lines == 0 {
+        "0/0"
+    } else {
+        let top = if s.compare.scroll >= n_lines { n_lines - 1 } else { s.compare.scroll }
+        "${top + 1}/${n_lines}"
+    }
+    let state_label = if s.compare.loading {
+        "loading"
+    } else if s.compare.error.len() > 0 {
+        "failed"
+    } else {
+        "${n_lines} changes"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        v.row_keyed("titlebar", width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1)) { v =>
+            v.text(" nixgen ", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+            v.text("Nix generation explorer", foreground: th.quiet.foreground, attributes: th.quiet.attributes)
+            v.spacer(.Fill, .fixed(1))
+            v.text("read-only", foreground: th.faint.foreground, dim: true)
+        }
+        v.col_keyed("compare-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("compare-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Compare", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text("${s.compare.kind.label()}", foreground: th.accent.foreground, bold: true)
+                v.text("#${s.compare.from_number} → #${s.compare.to_number}", foreground: th.text.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text("Esc/c back  j/k scroll  r retry  q quit", foreground: th.faint.foreground, dim: true)
+            }
+            v.row_keyed("compare-from", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("FROM", width: .fixed(6), foreground: th.faint.foreground, bold: true)
+                v.text("#${s.compare.from_number}", width: .fixed(7), foreground: th.accent.foreground)
+                v.text(s.compare.from_date, width: .fixed(16), foreground: th.quiet.foreground)
+                v.text(from_sz_text, width: .fixed(10), foreground: th.text.foreground)
+                v.text(s.compare.from_store, width: .Fill, foreground: th.faint.foreground)
+            }
+            v.row_keyed("compare-to", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("TO", width: .fixed(6), foreground: th.faint.foreground, bold: true)
+                v.text("#${s.compare.to_number}", width: .fixed(7), foreground: th.accent.foreground)
+                v.text(s.compare.to_date, width: .fixed(16), foreground: th.quiet.foreground)
+                v.text(to_sz_text, width: .fixed(10), foreground: th.text.foreground)
+                v.text(s.compare.to_store, width: .Fill, foreground: th.faint.foreground)
+            }
+            v.row_keyed("compare-total", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("CLOSURE", width: .fixed(7), foreground: th.faint.foreground, bold: true)
+                v.text("${from_sz_text} → ${to_sz_text}", foreground: th.text.foreground)
+                v.text(delta_text, foreground: delta_fg, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.divider(foreground: th.border, border: .Single)
+            if s.compare.error.len() > 0 {
+                v.text(" ${s.compare.error}", foreground: th.danger.foreground, wrap: true)
+                v.text(" Press r to retry, Esc or c to go back.", foreground: th.quiet.foreground, dim: true)
+            } else if s.compare.loading {
+                v.text(" Loading comparison…", foreground: th.quiet.foreground)
+            } else if n_lines == 0 {
+                v.text(" No closure differences.", foreground: th.ok.foreground)
+                v.text(" Press Esc or c to go back.", foreground: th.faint.foreground, dim: true)
+            } else {
+                v.scroll("compare-lines", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.compare.scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..n_lines {
+                        let line = s.compare.lines[i]
+                        let fg = match line.kind {
+                            .Added => th.ok.foreground
+                            .Removed => th.danger.foreground
+                            .Changed => th.warn.foreground
+                        }
+                        let mark = nixgen.model.DiffLine.marker(line)
+                        v.row_keyed("diff-${i}", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                            v.text(mark, width: .fixed(2), foreground: fg, bold: true)
+                            v.text(line.text, width: .Fill, foreground: fg)
+                        }
+                    }
+                }
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" COMPARE ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.compare.kind.label()} ${s.compare.from_number} → ${s.compare.to_number} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            v.spacer(.Fill, .fixed(1))
+            v.text("${state_label}  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     let total_rows = v.height().to_u64()
     s.rows = if total_rows < 8 { 8 } else { total_rows }
+    if s.view is .Compare {
+        draw_compare(mut s, mut v)
+        return
+    }
+    let th = v.theme()
     let count = active_len(s)
     let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
     if count == 0 {
@@ -435,7 +836,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                 v.text("#", width: .fixed(5), foreground: th.title.foreground, bold: true)
                 v.text("DATE", width: .fixed(16), foreground: th.title.foreground, bold: true)
                 v.text("SIZE", width: .fixed(10), foreground: th.title.foreground, bold: true)
-                v.text("FLAGS", width: .fixed(16), foreground: th.title.foreground, bold: true)
+                v.text("FLAGS", width: .fixed(20), foreground: th.title.foreground, bold: true)
                 v.text("STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
             }
             v.divider(foreground: th.border, border: .Single)
@@ -454,9 +855,17 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                         let row_bg = if is_sel { th.selected } else { th.base }
                         let number_fg = if is_sel { th.accent.foreground } else { th.text.foreground }
                         let date_fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
-                        let flags_fg = if g.current { th.ok.foreground } else if g.booted { th.warn.foreground } else { th.faint.foreground }
+                        let marked = match s.mark_number {
+                            .Some(n) => n == g.number,
+                            .None => false,
+                        }
+                        let flags_fg = if g.current { th.ok.foreground } else if g.booted { th.warn.foreground } else if marked { th.accent.foreground } else { th.faint.foreground }
                         let cursor = if is_sel { ">" } else { " " }
                         let flags = nixgen.model.markers(g)
+                        if marked {
+                            if flags.len() > 0 { flags.push(" ") }
+                            flags.push("marked")
+                        }
                         let size_text = match g.closure_size {
                             .Some(bytes) => nixgen.model.format_size(bytes),
                             .None => if nixgen.model.has_path(s.pending_sizes.view_of(), g.store_path) { "…" } else { "--" },
@@ -466,7 +875,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
                             v.text("${g.number}", width: .fixed(5), foreground: number_fg, bold: is_sel)
                             v.text(g.date, width: .fixed(16), foreground: date_fg)
                             v.text(size_text, width: .fixed(10), foreground: date_fg)
-                            v.text(flags, width: .fixed(16), foreground: flags_fg)
+                            v.text(flags, width: .fixed(20), foreground: flags_fg)
                             v.text(g.store_path, width: .Fill, foreground: if is_sel { th.text.foreground } else { th.faint.foreground })
                         }
                     }
@@ -490,7 +899,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
             if s.status.len() > 0 {
                 v.text(" ${s.status} ", foreground: th.quiet.foreground, width: .Fill)
             } else {
-                v.spacer(.Fill, .fixed(1))
+                v.text(" c compare  Space mark ", foreground: th.faint.foreground, width: .Fill)
             }
             v.text(right, foreground: th.quiet.foreground)
         }

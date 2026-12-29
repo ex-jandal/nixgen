@@ -178,3 +178,163 @@ test "update applies size message to state" {
         assert nixgen.model.SizeCache.get(st.cache, "/nix/store/hash603-nixos-system") == .Some(2083096u64)
     }
 }
+
+test "opens compare view for selected generation against current" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .Compare
+        assert st.compare.from_number == 602u64
+        assert st.compare.to_number == 603u64
+        assert st.compare.from_store == "/nix/store/hash602-nixos-system"
+        assert st.compare.to_store == "/nix/store/hash603-nixos-system"
+        assert st.compare.loading
+        let reqs = take_compare_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].id == st.compare.id
+        assert reqs[0].from_store == "/nix/store/hash602-nixos-system"
+        assert take_compare_requests(mut st).len() == 0
+        let app = tui.TestApp.new<Msg>(100, 20)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Compare")
+        assert app.contains("#602 → #603")
+        assert app.contains("Loading comparison")
+    }
+}
+
+test "mark picks an explicit compare pair and draws marked indicator" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        st.system.push(sample_generation(.System, 601, false, false))
+        let j: u32 = 'j'
+        let c: u32 = 'c'
+        let space: u32 = ' '
+        let _ = handle_key(mut st, j, 0)
+        let _ = handle_key(mut st, space, 0)
+        assert st.mark_number == .Some(602u64)
+        let app = tui.TestApp.new<Msg>(100, 24)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("marked")
+        let _ = handle_key(mut st, j, 0)
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .Compare
+        assert st.compare.from_number == 601u64
+        assert st.compare.to_number == 602u64
+        assert st.compare.from_store == "/nix/store/hash601-nixos-system"
+        assert st.compare.to_store == "/nix/store/hash602-nixos-system"
+    }
+}
+
+test "switching tabs and reloading clear the compare mark" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let space: u32 = ' '
+        let l: u32 = 'l'
+        let _ = handle_key(mut st, space, 0)
+        assert st.mark_number == .Some(603u64)
+        let _ = handle_key(mut st, l, 0)
+        assert st.mark_number == .None
+    }
+}
+
+test "compare view renders closure sizes, delta and loaded diff lines" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        apply_size(mut st, "/nix/store/hash602-nixos-system", 1024u64)
+        apply_size(mut st, "/nix/store/hash603-nixos-system", 2048u64)
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        let id = st.compare.id
+        let text = "pkg-one: ∅ → 1.0, 2.0 MiB\noldpkg: 1.0 → ∅\nmid: 1 → 2, 10 KiB\n"
+        let _ = update(mut st, Msg.CompareLoaded { id, text })
+        assert !st.compare.loading
+        assert st.compare.lines.len() == 3
+        let app = tui.TestApp.new<Msg>(100, 20)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("1.0 KiB → 2.0 KiB")
+        assert app.contains("+1.0 KiB")
+        assert app.contains("pkg-one: ∅ → 1.0, 2.0 MiB")
+        assert app.contains("oldpkg: 1.0 → ∅")
+        assert app.contains("mid: 1 → 2, 10 KiB")
+        assert app.contains("3 changes")
+    }
+}
+
+test "compare failure shows clear error, retry enqueues request and escape returns" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        let c: u32 = 'c'
+        let r: u32 = 'r'
+        let _ = handle_key(mut st, c, 0)
+        let first_id = st.compare.id
+        let _ = take_compare_requests(mut st)
+        let _ = update(mut st, Msg.CompareFailed {
+            id: first_id
+            message: "error: experimental Nix feature 'nix-command' is disabled; add '--extra-experimental-features nix-command' to enable it"
+        })
+        assert !st.compare.loading
+        assert st.compare.error.len() > 0
+        assert st.compare.lines.len() == 0
+        let app = tui.TestApp.new<Msg>(100, 20)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("nix-command")
+        assert app.contains("Press r to retry")
+        let _ = handle_key(mut st, r, 0)
+        assert st.compare.loading
+        assert st.compare.id > first_id
+        let reqs = take_compare_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].id == st.compare.id
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+    }
+}
+
+test "compare view scroll keys clamp to lines" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = sample_state()
+        st.rows = 24u64
+        let c: u32 = 'c'
+        let j: u32 = 'j'
+        let k: u32 = 'k'
+        let g: u32 = 'g'
+        let big_g: u32 = 'G'
+        let _ = handle_key(mut st, c, 0)
+        let id = st.compare.id
+        let text = ""
+        for i in 0..30 {
+            text.push("pkg-${i}: ∅ → ${i}\n")
+        }
+        let _ = update(mut st, Msg.CompareLoaded { id, text })
+        let _ = handle_key(mut st, j, 0)
+        assert st.compare.scroll == 1u64
+        let _ = handle_key(mut st, big_g, 0)
+        assert st.compare.scroll == 15u64
+        let _ = handle_key(mut st, k, 0)
+        assert st.compare.scroll == 14u64
+        let _ = handle_key(mut st, g, 0)
+        let _ = handle_key(mut st, g, 0)
+        assert st.compare.scroll == 0u64
+        let _ = handle_key(mut st, 'd', terminal.MOD_CTRL)
+        assert st.compare.scroll == 12u64
+        let _ = handle_key(mut st, 4u32, 0)
+        assert st.compare.scroll == 15u64
+        let _ = handle_key(mut st, 21u32, 0)
+        assert st.compare.scroll == 3u64
+        let _ = handle_key(mut st, terminal.KEY_HOME, 0)
+        assert st.compare.scroll == 0u64
+    }
+}
+
+test "compare requires at least two generations" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.tab = .Home
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .List
+        assert st.status == "Need at least two generations to compare"
+    }
+}

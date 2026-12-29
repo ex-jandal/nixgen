@@ -14,6 +14,7 @@ pub fn NixError.text(e: NixError) -> str {
 pub service NixBackend default NixBackend.Live {
     fn generations(kind: nixgen.model.Kind) -> Vec<nixgen.model.Generation> fails { NixError };
     fn closure_size(store_path: str) -> u64 fails { NixError };
+    fn diff_closures(from_path: str, to_path: str) -> str fails { NixError };
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -26,6 +27,17 @@ pub fn path_info_argv(store_path: str) -> Vec<str> {
     argv.push("-s")
     argv.push("-S")
     argv.push(store_path.clone())
+    argv
+}
+
+/// Exact argv for comparing two closures with `nix store diff-closures`.
+pub fn diff_closures_argv(from_path: str, to_path: str) -> Vec<str> {
+    let argv = Vec.with_capacity<str>(5)
+    argv.push("nix")
+    argv.push("store")
+    argv.push("diff-closures")
+    argv.push(from_path.clone())
+    argv.push(to_path.clone())
     argv
 }
 
@@ -196,9 +208,7 @@ priv fn serve_number_for_target(
     nixgen.model.latest_number_for_store_path(gens, resolved)
 }
 
-/// Runs the closure-size query through `std.sys.Process` with direct argv (no shell).
-pub fn fetch_closure_size(store_path: str) -> u64 needs { std.sys.Process } fails { NixError } {
-    let argv = path_info_argv(store_path)
+priv fn run_nix(argv: Vec<str>) -> str needs { std.sys.Process } fails { NixError } {
     let cmd = std.sys.command("nix")
     let n = argv.len()
     for i in 1..n {
@@ -210,17 +220,28 @@ pub fn fetch_closure_size(store_path: str) -> u64 needs { std.sys.Process } fail
             if msg.len() > 0 {
                 fail NixError { message: msg.clone() }
             } else {
-                fail NixError { message: "nix path-info failed for $store_path" }
+                fail NixError { message: "`nix` command failed without an error message" }
             }
         },
         std.sys.IoError { .. } => {
             fail NixError { message: "Cannot run `nix` (is Nix installed and on PATH?)" }
         },
     }
-    match parse_closure_size(out.stdout, store_path) {
+    out.stdout
+}
+
+/// Runs the closure-size query through `std.sys.Process` with direct argv (no shell).
+pub fn fetch_closure_size(store_path: str) -> u64 needs { std.sys.Process } fails { NixError } {
+    let out = run_nix(path_info_argv(store_path))?
+    match parse_closure_size(out, store_path) {
         .Some(size) => size,
         .None => fail NixError { message: "No closureSize in nix path-info output for $store_path" },
     }
+}
+
+/// Runs `nix store diff-closures` through `std.sys.Process` with direct argv (no shell).
+pub fn fetch_diff_closures(from_path: str, to_path: str) -> str needs { std.sys.Process } fails { NixError } {
+    run_nix(diff_closures_argv(from_path, to_path))?
 }
 
 pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
@@ -268,5 +289,9 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
  
     fn closure_size(store_path: str) -> u64 fails { NixError } {
         fetch_closure_size(store_path)?
+    }
+
+    fn diff_closures(from_path: str, to_path: str) -> str fails { NixError } {
+        fetch_diff_closures(from_path, to_path)?
     }
 }
