@@ -8,11 +8,10 @@
 and Home Manager generations. It is deliberately read-only: it never deletes generations, runs the
 garbage collector, switches profiles, edits Nix state, or requires root.
 
-It shows System and Home Manager generations plus Devenv environments with closure sizes, browses
-closure package contents, compares two closures, estimates reclaimable old-generation space,
-enumerates GC roots, explains dependency chains with =nix why-depends=, supports fuzzy search over
-generations, Devenv projects, and packages, shows a read-only environment overview for Devenv
-projects, and includes a help overlay and yank-path actions.
+It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
+two closures, estimates reclaimable old-generation space, enumerates GC roots, explains dependency
+chains with =nix why-depends=, supports fuzzy search over generations and Devenv projects, shows
+read-only System and Devenv overviews, and includes a help overlay and yank-path actions.
 
 * Features
 
@@ -28,12 +27,13 @@ projects, and includes a help overlay and yank-path actions.
   declarations, filtering Nix build internals), profile directory counts, and GC roots. Scroll
   with =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G=; press =r= to reload and =Esc= or =c= to return. Reads
   files only; no Nix evaluation or shell execution is performed.
+- *System overview* — press =o= on a System generation to inspect paths, NixOS version/arch,
+  kernel/initrd, kernel command line, enabled systemd units with their wanted-by targets,
+  environment variables from =etc/set-environment=, command packages grouped from =sw/bin=, and
+  system-path directory counts. Scroll with =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G=; press =r= to
+  reload and =Esc= or =o= to return. Reads files and links under the generation store path only.
 - *Closure sizes* — loaded in the background through =nix path-info --json -r -s -S=; cached once
   per store path and shared across generations, tabs, and reloads.
-- *Closure contents* — press =o= on a generation to browse every store path in its closure, sorted
-  by closure size descending, with NAR size, package name, store path, and fuzzy package search.
-  Results are cached per root store path; press =w= on a package to run =nix why-depends= from the
-  selected generation to that package.
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
   newest when the newest is selected), or mark a generation with =Space= to compare it against the
   selected one. Differences come from =nix store diff-closures=, with added, removed, and changed
@@ -45,15 +45,13 @@ projects, and includes a help overlay and yank-path actions.
   System, Home, Profile, Devenv, and Other; dangling roots are marked explicitly.
 - *Why-depends* — from a generation or a GC root, press =w=, enter a store path or package, and
   inspect the =nix why-depends= tree. Missing dependencies and command errors are shown clearly.
-  In closure contents, =w= runs why-depends from the generation root to the selected package.
 - *Reclaim estimate* — press =e= for a read-only summary of old System/Home generations and an
   estimated reclaimable upper bound. Current and booted generations are excluded; sizes still
   loading are shown as pending. Shared closures are counted per generation, so actual GC savings
   may be lower.
 - *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
-  generation store path in list tabs (Devenv project path on the Devenv tab), package store path
-  in closure contents, selected app/env/root path in the Devenv environment overview, resolved
-  target path for GC roots, and store path for reclaim rows.
+  generation store path in list tabs (Devenv project path on the Devenv tab), selected path in the
+  System or Devenv overview, resolved target path for GC roots, and store path for reclaim rows.
 - *Help overlay* — press =?= from any view for the scrollable key-binding and read-only reference;
   =Esc=, =h=, or =?= closes it and returns to the previous view.
 - *Config* — optional TOML file overrides profile directories; invalid configuration displays a
@@ -69,7 +67,7 @@ projects, and includes a help overlay and yank-path actions.
   root files as a side effect.
 - External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
   =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
-- Closure contents browser only reads =nix path-info= output; it never modifies store paths.
+- System overview only reads files and links under the selected generation store path.
 - Devenv environment overview only reads project files and links under =.devenv= and =devenv.nix=.
 - Reclaim estimate is informational only; it never deletes generations or invokes GC.
 - Yank only emits an OSC 52 clipboard escape sequence to the terminal; no files are written.
@@ -149,7 +147,7 @@ profile directories.
 | =Enter=         | Keep search filter (in search prompt) or compare              |
 | =Esc=           | Cancel prompt or clear active search filter                   |
 | =Space=         | Mark/unmark the selected generation for comparison            |
-| =o=             | Open closure contents browser for the selected generation     |
+| =o=             | Open System overview for the selected System generation        |
 | =c=             | Open comparison view                                          |
 | =w=             | Why-depends prompt for the selected generation                |
 | =R=             | Open GC roots view                                            |
@@ -159,21 +157,17 @@ profile directories.
 | =r=             | Reload generations, config, and sizes                         |
 | =q=             | Quit                                                          |
 
-** Closure contents view
+** System overview view
 
 | Key             | Action                                                        |
 |-----------------+---------------------------------------------------------------|
-| =j= / =k=       | Move package selection                                        |
+| =j= / =k=       | Move selected item                                           |
 | =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
 | =g= =g= / =G=   | Top / bottom                                                  |
 | =Home= / =End=  | Top / bottom                                                  |
-| =/=             | Fuzzy search packages by name or store path                   |
-| =Enter=         | Keep package filter (in search prompt)                        |
-| =Esc=           | Cancel prompt, clear package filter, or return to list        |
-| =h= / =Left=    | Return to the generation list                                 |
-| =w=             | Why-depends from this generation to the selected package      |
-| =y=             | Yank selected package store path                              |
-| =r=             | Retry or reload closure contents                              |
+| =y=             | Yank selected path (system, kernel, package, env path, etc.)  |
+| =r=             | Reload the System overview                                    |
+| =Esc= / =o= / =c= / =h= / =Left= | Return to the generation list       |
 | =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
@@ -285,23 +279,22 @@ this exact format; see =fixtures/config-hm-example.toml=.
 - Unreadable or dangling profile/root paths never panic; they are shown as errors, skipped, or
   labeled =dangling=.
 - Closure sizes are queried per unique generation store path. Large closures can take a few seconds;
-  pending cells show =…= until the background worker finishes. Closure contents are loaded on
-  demand in a separate background worker and cached per root path.
+  pending cells show =…= until the background worker finishes. System overview reads generation
+  files synchronously on demand and can be reloaded with =r=.
 - Reclaim estimate sums closure sizes of old System/Home generations; because closures overlap, it
   is an upper bound rather than an exact GC savings number. Pending sizes are reported explicitly.
 - Yank uses OSC 52; terminals that disable clipboard writes will ignore the sequence. nixgen itself
   does not shell out to =xclip=, =wl-copy=, or similar tools.
 - GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
   non-link state are not enumerated.
-- Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path);
-  the closure contents view has its own fuzzy package search over names and store paths.
+- Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path).
 
 * Project layout
 
 | File | Purpose |
 |------+---------|
-| =model.blood= | Pure model/parsing/matching: generations, closure entries and sizes, diff lines, GC roots, why-output, fuzzy search, config TOML |
-| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, closure entry parsing, GC root walk, config file loading |
+| =model.blood= | Pure model/parsing/matching: generations, sizes, diff lines, GC roots, why-output, overview parsers, fuzzy search, config TOML |
+| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, GC root walk, overview collection, config file loading |
 | =ui.blood= | TUI state, key handling, background worker entry points, Melange Dark rendering |
 | =main.blood= | TUI runtime, channels, scoped background workers |
 | =model_tests.blood=, =nix_tests.blood=, =ui_tests.blood= | Unit and UI tests |

@@ -71,43 +71,5 @@ test "config path prefers NIXGEN_CONFIG then XDG then HOME" {
     assert config_path_from("", "", "") == .None
 }
 
-test "parses real multi-entry closure fixture and sorts by closure size" {
-    provide { std.sys.Host } {
-        let json = std.sys.Fs.read_text("fixtures/path-info-closure-bash.json")?
-        let entries = parse_closure_entries(json)
-        assert entries.len() == 5
-        nixgen.model.sort_closure_entries(mut entries)
-        assert entries[0].name == "bash-5.3p20"
-        assert entries[0].closure_size == 40121568u64
-        assert entries[0].nar_size == 1885640u64
-        assert entries[1].name == "glibc-2.44-57"
-        assert entries[1].closure_size == 38235928u64
-        assert entries[4].name == "xgcc-16.2.0-libgcc"
-        assert entries[4].closure_size == 202272u64
-        assert entries[4].nar_size == 202272u64
-    }
-}
 
-test "parses format2 and legacy array closure entries" {
-    provide { std.sys.Host } {
-        let f2 = std.sys.Fs.read_text("fixtures/path-info-libunistring-format2.json")?
-        let entries2 = parse_closure_entries(f2)
-        assert entries2.len() == 1
-        assert entries2[0].path == "/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2"
-        assert entries2[0].name == "libunistring-1.4.2"
-        assert entries2[0].closure_size == 2083096u64
-        let legacy = "[{\"path\":\"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-pkg-1\",\"closureSize\":123,\"narSize\":45},{\"path\":\"/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-pkg-2\",\"closureSize\":678,\"narSize\":90}]"
-        let entries = parse_closure_entries(legacy)
-        assert entries.len() == 2
-        assert entries[0].name == "pkg-1"
-        assert entries[0].closure_size == 123u64
-        assert entries[0].nar_size == 45u64
-        assert entries[1].path == "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-pkg-2"
-    }
-}
 
-test "malformed closure entries JSON yields empty list" {
-    assert parse_closure_entries("").len() == 0
-    assert parse_closure_entries("not json").len() == 0
-    assert parse_closure_entries("{\"/nix/store/x\": {\"narSize\": 5}}").len() == 0
-}

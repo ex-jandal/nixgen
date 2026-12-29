@@ -18,8 +18,8 @@ pub service NixBackend default NixBackend.Live {
     fn gc_roots() -> Vec<nixgen.model.GcRoot> fails { NixError };
     fn why_depends(root_path: str, dependency: str) -> str fails { NixError };
     fn config() -> nixgen.model.Config fails { NixError };
-    fn closure_entries(store_path: str) -> Vec<nixgen.model.ClosureEntry> fails { NixError };
     fn devenv_overview(project_root: str) -> nixgen.model.DevenvOverview fails { NixError };
+    fn system_overview(store_path: str) -> nixgen.model.SystemOverview fails { NixError };
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -104,87 +104,6 @@ priv fn find_in_object(
             },
         }
     }
-}
-
-/// Extracts every store path in `nix path-info --json -r -s -S` output.
-/// Handles the default full-path object map, format 2 `{ "info": ... }`, and legacy arrays.
-pub fn parse_closure_entries(json: str) -> Vec<nixgen.model.ClosureEntry> {
-    let cursor = std.json.Cursor.new(json)
-    try {
-        match cursor.kind()? {
-            .Object => parse_entries_object(mut cursor, false)?,
-            .Array => parse_entries_array(mut cursor)?,
-            _ => Vec.new<nixgen.model.ClosureEntry>(),
-        }
-    } catch {
-        std.json.Bad { .. } => Vec.new<nixgen.model.ClosureEntry>(),
-    }
-}
-
-priv fn make_closure_entry(path: str, closure_size: u64, nar_size: u64) -> nixgen.model.ClosureEntry {
-    nixgen.model.ClosureEntry {
-        path: path.clone()
-        name: nixgen.model.package_name(path)
-        closure_size
-        nar_size
-    }
-}
-
-priv fn parse_entries_object(mut c: std.json.Cursor, nested: bool) -> Vec<nixgen.model.ClosureEntry> fails { std.json.Bad } {
-    let out = Vec.new<nixgen.model.ClosureEntry>()
-    loop {
-        match c.next_field()? {
-            .None => break,
-            .Some(f) => {
-                if !nested && f.key_eq("info") {
-                    match f.value.kind()? {
-                        .Object => {
-                            let inner = f.value
-                            let sub = parse_entries_object(mut inner, true)?
-                            for e in sub { out.push(e.clone()) }
-                        },
-                        _ => (),
-                    }
-                } else {
-                    let skip = !nested && (f.key_eq("storeDir") || f.key_eq("version"))
-                    if !skip {
-                        let key = f.key_str()?
-                        match f.value.opt_u64("closureSize")? {
-                            .Some(closure_size) => {
-                                let nar_size = f.value.opt_u64("narSize")? ?? 0u64
-                                let path = if key.starts_with("/") { key } else { std.path.join("/nix/store", key) }
-                                out.push(make_closure_entry(path, closure_size, nar_size))
-                            },
-                            .None => (),
-                        }
-                    }
-                }
-            },
-        }
-    }
-    out
-}
-
-priv fn parse_entries_array(mut c: std.json.Cursor) -> Vec<nixgen.model.ClosureEntry> fails { std.json.Bad } {
-    let out = Vec.new<nixgen.model.ClosureEntry>()
-    loop {
-        match c.next_elem()? {
-            .None => break,
-            .Some(e) => {
-                match e.opt_str("path")? {
-                    .Some(path) => match e.opt_u64("closureSize")? {
-                        .Some(closure_size) => {
-                            let nar_size = e.opt_u64("narSize")? ?? 0u64
-                            out.push(make_closure_entry(path, closure_size, nar_size))
-                        },
-                        .None => (),
-                    },
-                    .None => (),
-                }
-            },
-        }
-    }
-    out
 }
 
 priv fn find_in_array(mut c: std.json.Cursor, full: str) -> Option<u64> fails { std.json.Bad } {
@@ -376,17 +295,6 @@ pub fn fetch_closure_size(store_path: str) -> u64 needs { std.sys.Process } fail
     }
 }
 
-/// Fetches and sorts every closure entry for `store_path`.
-pub fn fetch_closure_entries(store_path: str) -> Vec<nixgen.model.ClosureEntry> needs { std.sys.Process } fails { NixError } {
-    let out = run_nix(path_info_argv(store_path))?
-    let entries = parse_closure_entries(out)
-    if entries.len() == 0 {
-        fail NixError { message: "No closure entries in nix path-info output for $store_path" }
-    }
-    nixgen.model.sort_closure_entries(mut entries)
-    entries
-}
-
 /// Runs `nix store diff-closures` through `std.sys.Process` with direct argv (no shell).
 pub fn fetch_diff_closures(from_path: str, to_path: str) -> str needs { std.sys.Process } fails { NixError } {
     run_nix(diff_closures_argv(from_path, to_path))?
@@ -503,6 +411,148 @@ priv fn collect_runtime_processes(run_dir: str) -> Vec<str> needs { std.sys.Fs }
     }
     out.sort_by { a, b => a.cmp(b) }
     out
+}
+
+priv fn trimmed_text_opt(path: str) -> str needs { std.sys.Fs } {
+    match text_opt(path) {
+        .Some(text) => text.trim().clone(),
+        .None => "",
+    }
+}
+
+priv fn collect_system_packages(system_path: str) -> (u64, Vec<nixgen.model.SystemPackage>) needs { std.sys.Fs } {
+    let out = Vec.new<nixgen.model.SystemPackage>()
+    let command_count = 0u64
+    if system_path.len() == 0 { return (command_count, out) }
+    let bin_dir = std.path.join(system_path, "bin")
+    let .Some(entries) = list_opt(bin_dir) else { return (command_count, out) }
+    for e in entries {
+        let command_name = e.name
+        if command_name.len() == 0 || command_name.starts_with(".") { continue }
+        let target = read_link_opt(std.path.join(bin_dir, command_name)) ?? ""
+        command_count = command_count + 1
+        let root = nixgen.model.store_root(target)
+        let package_name = if root.len() > 0 { nixgen.model.store_package_name(target) } else { "system-path" }
+        let found = for i in 0..out.len() {
+            if out[i].path == root {
+                out[i].commands = out[i].commands + 1
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            let path = if root.len() > 0 { root } else { system_path.clone() }
+            out.push(nixgen.model.SystemPackage { name: package_name, commands: 1u64, path })
+        }
+    }
+    nixgen.model.sort_system_packages(mut out)
+    (command_count, out)
+}
+
+priv fn add_system_unit(mut units: Vec<nixgen.model.SystemUnit>, name: str, target: str) {
+    for i in 0..units.len() {
+        if units[i].name == name {
+            for part in units[i].wanted_by.split(", ") {
+                if part == target { return }
+            }
+            units[i].wanted_by = "${units[i].wanted_by}, ${target}"
+            return
+        }
+    }
+    units.push(nixgen.model.SystemUnit {
+        name: name.clone()
+        kind: nixgen.model.unit_kind(name)
+        wanted_by: target.clone()
+    })
+}
+
+priv fn collect_system_units(etc_path: str) -> Vec<nixgen.model.SystemUnit> needs { std.sys.Fs } {
+    let out = Vec.new<nixgen.model.SystemUnit>()
+    if etc_path.len() == 0 { return out }
+    let systemd_dir = std.path.join(std.path.join(etc_path, "systemd"), "system")
+    let .Some(entries) = list_opt(systemd_dir) else { return out }
+    for e in entries {
+        let dir_name = e.name
+        if !dir_name.ends_with(".wants") { continue }
+        let target = dir_name[..dir_name.len() - 6].clone()
+        let want_dir = std.path.join(systemd_dir, dir_name)
+        let .Some(children) = list_opt(want_dir) else { continue }
+        for child in children {
+            let unit = child.name
+            if unit.len() == 0 || unit.starts_with(".") { continue }
+            add_system_unit(mut out, unit, target)
+        }
+    }
+    nixgen.model.sort_system_units(mut out)
+    out
+}
+
+/// Collects read-only overview data from one NixOS system generation store path.
+pub fn fetch_system_overview(store_path: str) -> nixgen.model.SystemOverview needs { std.sys.Fs } fails { NixError } {
+    match stat_opt(store_path) {
+        .None => fail NixError { message: "System generation store path not found: ${store_path}" },
+        _ => (),
+    }
+    let kernel_link = std.path.join(store_path, "kernel")
+    let kernel_resolved = resolve_opt(kernel_link)
+    let kernel_path = match kernel_resolved {
+        .Some(p) => p,
+        .None => read_link_opt(kernel_link) ?? "",
+    }
+    let kernel_package = if kernel_path.len() > 0 { nixgen.model.store_package_name(kernel_path) } else { "" }
+    let initrd_link = std.path.join(store_path, "initrd")
+    let initrd_resolved = resolve_opt(initrd_link)
+    let initrd_path = match initrd_resolved {
+        .Some(p) => p,
+        .None => read_link_opt(initrd_link) ?? "",
+    }
+    let initrd_package = if initrd_path.len() > 0 { nixgen.model.store_package_name(initrd_path) } else { "" }
+    let system_link = std.path.join(store_path, "sw")
+    let system_path = resolve_opt(system_link) ?? read_link_opt(system_link) ?? ""
+    let etc_link = std.path.join(store_path, "etc")
+    let etc_path = resolve_opt(etc_link) ?? read_link_opt(etc_link) ?? ""
+    let systemd_link = std.path.join(store_path, "systemd")
+    let systemd_path = resolve_opt(systemd_link) ?? read_link_opt(systemd_link) ?? ""
+    let firmware_link = std.path.join(store_path, "firmware")
+    let firmware_path = resolve_opt(firmware_link) ?? read_link_opt(firmware_link) ?? ""
+    let init_path = std.path.join(store_path, "init")
+    let (command_count, packages) = collect_system_packages(system_path)
+    let units = collect_system_units(etc_path)
+    let profile_dirs = collect_profile_dirs(system_path)
+    let env = if etc_path.len() > 0 {
+        match text_opt(std.path.join(etc_path, "set-environment")) {
+            .Some(text) => {
+                let vars = nixgen.model.parse_set_environment(text)
+                nixgen.model.sort_devenv_env(mut vars)
+                vars
+            },
+            .None => Vec.new<nixgen.model.DevenvEnvVar>(),
+        }
+    } else {
+        Vec.new<nixgen.model.DevenvEnvVar>()
+    }
+    nixgen.model.SystemOverview {
+        store_path: store_path.clone()
+        nixos_version: trimmed_text_opt(std.path.join(store_path, "nixos-version"))
+        system_arch: trimmed_text_opt(std.path.join(store_path, "system"))
+        config_name: trimmed_text_opt(std.path.join(store_path, "configuration-name"))
+        kernel_params: trimmed_text_opt(std.path.join(store_path, "kernel-params"))
+        kernel_path
+        kernel_package
+        initrd_path
+        initrd_package
+        system_path
+        etc_path
+        systemd_path
+        firmware_path
+        init_path
+        command_count
+        packages
+        units
+        env
+        profile_dirs
+    }
 }
 
 /// Collects read-only environment overview data from a Devenv project directory.
@@ -723,11 +773,11 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
         cfg
     }
 
-    fn closure_entries(store_path: str) -> Vec<nixgen.model.ClosureEntry> fails { NixError } {
-        fetch_closure_entries(store_path)?
-    }
-
     fn devenv_overview(project_root: str) -> nixgen.model.DevenvOverview fails { NixError } {
         fetch_devenv_overview(project_root)?
+    }
+
+    fn system_overview(store_path: str) -> nixgen.model.SystemOverview fails { NixError } {
+        fetch_system_overview(store_path)?
     }
 }

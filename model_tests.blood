@@ -311,23 +311,6 @@ test "closure package names strip hash prefix" {
     assert package_name("/tmp/not-a-store") == "not-a-store"
 }
 
-test "closure entries sort and fuzzy search" {
-    let entries: Vec<ClosureEntry> = [
-        ClosureEntry { path: "/nix/store/aaa-small-1.0", name: "small-1.0", closure_size: 100, nar_size: 100 },
-        ClosureEntry { path: "/nix/store/bbb-glibc-2.44", name: "glibc-2.44", closure_size: 900, nar_size: 500 },
-        ClosureEntry { path: "/nix/store/ccc-other-2.0", name: "other-2.0", closure_size: 400, nar_size: 50 },
-    ]
-    let hits = search_closure_entries("glibc", entries.view_of())
-    assert hits.len() == 1 && hits[0] == 1u64
-    let by_path = search_closure_entries("ccc-other", entries.view_of())
-    assert by_path.len() == 1 && by_path[0] == 2u64
-    assert search_closure_entries("", entries.view_of()).len() == 3
-    let sorted = entries.clone()
-    sort_closure_entries(mut sorted)
-    assert sorted[0].name == "glibc-2.44"
-    assert sorted[1].name == "other-2.0"
-    assert sorted[2].name == "small-1.0"
-}
 
 test "reclaim summary excludes current and booted generations" {
     let gens: Vec<Generation> = [
@@ -389,4 +372,47 @@ test "devenv config parser extracts env, services and processes" {
     }
     let empty = parse_devenv_config("{}\n# no declarations\n")
     assert empty.env.len() == 0 && empty.services.len() == 0 && empty.processes.len() == 0
+}
+
+test "set-environment parser keeps exported system variables" {
+    let text = "# generated\nexport __NIXOS_SET_ENVIRONMENT_DONE=1\nexport EDITOR=\"nano\"\nexport PATH=\"$$HOME/.nix-profile/bin:/run/current-system/sw/bin\"\nexport NIX_LD=\"/run/current-system/sw/share/nix-ld/lib/ld.so\"\nexport EMPTY=\"\"\n"
+    let vars = parse_set_environment(text)
+    assert vars.len() == 3
+    assert has_env_key(vars.view_of(), "EDITOR")
+    assert has_env_key(vars.view_of(), "PATH")
+    assert has_env_key(vars.view_of(), "NIX_LD")
+    assert !has_env_key(vars.view_of(), "__NIXOS_SET_ENVIRONMENT_DONE")
+    assert !has_env_key(vars.view_of(), "EMPTY")
+    for v in vars {
+        assert v.source == "set-environment"
+        if v.key == "EDITOR" { assert v.value == "nano" }
+        if v.key == "PATH" { assert v.value == "$$HOME/.nix-profile/bin:/run/current-system/sw/bin" }
+    }
+}
+
+test "system package roots and unit helpers" {
+    assert store_root("/nix/store/0123456789abcdefghijklmnopqrstuv-coreutils-9.12/bin/ls") == "/nix/store/0123456789abcdefghijklmnopqrstuv-coreutils-9.12"
+    assert store_root("/tmp/local/bin/tool") == ""
+    assert store_package_name("/nix/store/0123456789abcdefghijklmnopqrstuv-coreutils-9.12/bin/ls") == "coreutils-9.12"
+    assert unit_kind("sshd.service") == "service"
+    assert unit_kind("foo.socket") == "socket"
+    assert unit_kind("single") == "unit"
+    let units: Vec<SystemUnit> = [
+        SystemUnit { name: "z.socket", kind: "socket", wanted_by: "sockets.target" },
+        SystemUnit { name: "b.service", kind: "service", wanted_by: "multi-user.target" },
+        SystemUnit { name: "a.service", kind: "service", wanted_by: "sysinit.target" },
+    ]
+    sort_system_units(mut units)
+    assert units[0].name == "a.service"
+    assert units[1].name == "b.service"
+    assert units[2].name == "z.socket"
+    let packages: Vec<SystemPackage> = [
+        SystemPackage { name: "small", commands: 2u64, path: "/nix/store/a-small" },
+        SystemPackage { name: "large", commands: 9u64, path: "/nix/store/b-large" },
+        SystemPackage { name: "alpha", commands: 2u64, path: "/nix/store/c-alpha" },
+    ]
+    sort_system_packages(mut packages)
+    assert packages[0].name == "large"
+    assert packages[1].name == "alpha"
+    assert packages[2].name == "small"
 }

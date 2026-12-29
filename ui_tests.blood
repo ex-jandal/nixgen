@@ -782,172 +782,6 @@ test "devenv rows show loaded closure sizes" {
     assert !app2.contains("…")
 }
 
-priv fn sample_closure_entries() -> Vec<nixgen.model.ClosureEntry> {
-    let entries = Vec.with_capacity<nixgen.model.ClosureEntry>(2)
-    entries.push(nixgen.model.ClosureEntry {
-        path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.44"
-        name: "glibc-2.44"
-        closure_size: 2687566696u64
-        nar_size: 1073741824u64
-    })
-    entries.push(nixgen.model.ClosureEntry {
-        path: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0"
-        name: "other-1.0"
-        closure_size: 1048576u64
-        nar_size: 524288u64
-    })
-    entries
-}
-
-test "opens contents view, loads closure entries and caches them" {
-    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
-        let st = State.new()
-        st.system.push(sample_generation(.System, 603, true, true))
-        let o: u32 = 'o'
-        let _ = handle_key(mut st, o, 0)
-        assert st.view is .Contents
-        assert st.contents.loading
-        assert st.contents.label == "System #603"
-        assert st.contents.store_path == "/nix/store/hash603-nixos-system"
-        let reqs = take_contents_requests(mut st)
-        assert reqs.len() == 1
-        assert reqs[0].id == st.contents.id
-        assert reqs[0].store_path == "/nix/store/hash603-nixos-system"
-        assert take_contents_requests(mut st).len() == 0
-        let app = tui.TestApp.new<Msg>(110, 22)
-        app.draw { mut v => draw(mut st, mut v) }
-        assert app.contains("Closure contents")
-        assert app.contains("System #603")
-        assert app.contains("Loading closure contents")
-        assert app.contains("CONTENTS")
-        let entries = sample_closure_entries()
-        let _ = update(mut st, Msg.ContentsLoaded { id: reqs[0].id, store_path: reqs[0].store_path.clone(), entries: entries.clone() })
-        assert !st.contents.loading
-        assert st.contents.entries.len() == 2
-        assert st.contents.matches.len() == 2
-        let app2 = tui.TestApp.new<Msg>(110, 22)
-        app2.draw { mut v => draw(mut st, mut v) }
-        assert app2.contains("CLOSURE")
-        assert app2.contains("NAR")
-        assert app2.contains("PACKAGE")
-        assert app2.contains("glibc-2.44")
-        assert app2.contains("other-1.0")
-        assert app2.contains("2.5 GiB")
-        assert app2.contains("1.0 GiB")
-        assert app2.contains("2 packages")
-        let esc = terminal.KEY_ESCAPE
-        let _ = handle_key(mut st, esc, 0)
-        assert st.view is .List
-        let _ = handle_key(mut st, o, 0)
-        assert st.view is .Contents
-        assert !st.contents.loading
-        assert st.contents.entries.len() == 2
-        assert take_contents_requests(mut st).len() == 0
-    }
-}
-
-test "contents search, navigation and why-depends from package" {
-    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
-        let st = State.new()
-        st.system.push(sample_generation(.System, 603, true, true))
-        let o: u32 = 'o'
-        let _ = handle_key(mut st, o, 0)
-        let reqs = take_contents_requests(mut st)
-        let _ = update(mut st, Msg.ContentsLoaded { id: reqs[0].id, store_path: reqs[0].store_path.clone(), entries: sample_closure_entries() })
-        let j: u32 = 'j'
-        let k: u32 = 'k'
-        let g: u32 = 'g'
-        let big_g: u32 = 'G'
-        let _ = handle_key(mut st, j, 0)
-        assert st.contents.selected == 1
-        let _ = handle_key(mut st, k, 0)
-        assert st.contents.selected == 0
-        let _ = handle_key(mut st, big_g, 0)
-        assert st.contents.selected == 1
-        let _ = handle_key(mut st, g, 0)
-        let _ = handle_key(mut st, g, 0)
-        assert st.contents.selected == 0
-        let slash: u32 = '/'
-        let _ = handle_key(mut st, slash, 0)
-        assert st.prompt_kind is .ContentsSearch
-        for c in "other".chars() {
-            let _ = handle_key(mut st, c, 0)
-        }
-        assert st.contents.query == "other"
-        assert st.contents.matches.len() == 1
-        let app = tui.TestApp.new<Msg>(110, 22)
-        app.draw { mut v => draw(mut st, mut v) }
-        assert app.contains("other-1.0")
-        assert app.contains("1/2 packages")
-        let enter = terminal.KEY_ENTER
-        let _ = handle_key(mut st, enter, 0)
-        assert st.mode is .Normal
-        assert st.contents.query == "other"
-        let esc = terminal.KEY_ESCAPE
-        let _ = handle_key(mut st, esc, 0)
-        assert st.contents.query == ""
-        assert st.contents.matches.len() == 2
-        assert st.view is .Contents
-        let _ = handle_key(mut st, slash, 0)
-        for c in "zzz".chars() {
-            let _ = handle_key(mut st, c, 0)
-        }
-        assert st.contents.matches.len() == 0
-        let app2 = tui.TestApp.new<Msg>(110, 22)
-        app2.draw { mut v => draw(mut st, mut v) }
-        assert app2.contains("No packages match")
-        let _ = handle_key(mut st, esc, 0)
-        assert st.contents.query == ""
-        assert st.contents.matches.len() == 2
-        let j2: u32 = 'j'
-        let _ = handle_key(mut st, j2, 0)
-        let w: u32 = 'w'
-        let _ = handle_key(mut st, w, 0)
-        assert st.view is .Why
-        assert st.why.back is .Contents
-        assert st.why.root_path == "/nix/store/hash603-nixos-system"
-        assert st.why.dependency == "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0"
-        assert st.why.label == "Contents other-1.0"
-        let wreqs = take_why_requests(mut st)
-        assert wreqs.len() == 1
-        assert wreqs[0].root_path == "/nix/store/hash603-nixos-system"
-        assert wreqs[0].dependency == "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0"
-        let _ = handle_key(mut st, esc, 0)
-        assert st.view is .Contents
-        let _ = handle_key(mut st, esc, 0)
-        assert st.view is .List
-    }
-}
-
-test "contents error shows message and retry, empty closure shows message" {
-    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
-        let st = State.new()
-        st.system.push(sample_generation(.System, 603, true, true))
-        let o: u32 = 'o'
-        let _ = handle_key(mut st, o, 0)
-        let reqs = take_contents_requests(mut st)
-        let _ = update(mut st, Msg.ContentsFailed { id: reqs[0].id, store_path: reqs[0].store_path.clone(), message: "nix path-info failed" })
-        assert !st.contents.loading
-        assert st.contents.error == "nix path-info failed"
-        let app = tui.TestApp.new<Msg>(100, 22)
-        app.draw { mut v => draw(mut st, mut v) }
-        assert app.contains("nix path-info failed")
-        assert app.contains("Press r to retry")
-        let r: u32 = 'r'
-        let _ = handle_key(mut st, r, 0)
-        let reqs2 = take_contents_requests(mut st)
-        assert reqs2.len() == 1
-        assert reqs2[0].id > reqs[0].id
-        assert st.contents.loading
-        let empty: Vec<nixgen.model.ClosureEntry> = Vec.new()
-        let _ = update(mut st, Msg.ContentsLoaded { id: reqs2[0].id, store_path: reqs2[0].store_path.clone(), entries: empty })
-        assert !st.contents.loading
-        let app2 = tui.TestApp.new<Msg>(100, 22)
-        app2.draw { mut v => draw(mut st, mut v) }
-        assert app2.contains("No packages in closure")
-    }
-}
-
 test "help overlay opens with question mark and returns to previous view" {
     provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
         let st = sample_state()
@@ -959,7 +793,6 @@ test "help overlay opens with question mark and returns to previous view" {
         app.draw { mut v => draw(mut st, mut v) }
         assert app.contains("Help")
         assert app.contains("GENERATION LIST")
-        assert app.contains("CLOSURE CONTENTS")
         assert app.contains("yank selected path")
         assert app.contains("HELP")
         let j: u32 = 'j'
@@ -976,11 +809,12 @@ test "help overlay opens with question mark and returns to previous view" {
         assert st.view is .List
         let o: u32 = 'o'
         let _ = handle_key(mut st, o, 0)
+        assert st.view is .SystemInfo
         let _ = handle_key(mut st, q, 0)
         assert st.view is .Help
-        assert st.help_back is .Contents
+        assert st.help_back is .SystemInfo
         let _ = handle_key(mut st, q, 0)
-        assert st.view is .Contents
+        assert st.view is .SystemInfo
     }
 }
 
@@ -1044,18 +878,6 @@ test "yank copies selected store path and Devenv project path" {
         let _ = handle_key(mut st, y, 0)
         assert st.clipboard == .Some("/home/u/project/learn_c")
         let _ = take_clipboard(mut st)
-        let o: u32 = 'o'
-        let _ = handle_key(mut st, o, 0)
-        let reqs = take_contents_requests(mut st)
-        let _ = update(mut st, Msg.ContentsLoaded { id: reqs[0].id, store_path: reqs[0].store_path.clone(), entries: sample_closure_entries() })
-        let j: u32 = 'j'
-        let _ = handle_key(mut st, j, 0)
-        let _ = handle_key(mut st, y, 0)
-        assert st.clipboard == .Some("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0")
-        let _ = take_clipboard(mut st)
-        let esc = terminal.KEY_ESCAPE
-        let _ = handle_key(mut st, esc, 0)
-        let _ = handle_key(mut st, esc, 0)
         let roots_key: u32 = 'R'
         let _ = handle_key(mut st, roots_key, 0)
         st.roots.clear()
@@ -1069,6 +891,109 @@ test "yank copies selected store path and Devenv project path" {
         st.roots_selected = 0
         let _ = handle_key(mut st, y, 0)
         assert st.clipboard == .Some("/nix/store/profile-target")
+    }
+}
+
+priv fn sample_system_overview() -> nixgen.model.SystemOverview {
+    nixgen.model.SystemOverview {
+        store_path: "/nix/store/hash605-nixos-system"
+        nixos_version: "27.05.20261201.c555305"
+        system_arch: "x86_64-linux"
+        config_name: ""
+        kernel_params: "quiet splash root=fstab"
+        kernel_path: "/nix/store/kernel-linux-7.3.6/bzImage"
+        kernel_package: "linux-7.3.6"
+        initrd_path: "/nix/store/initrd-linux-7.3.6/initrd"
+        initrd_package: "initrd-linux-7.3.6"
+        system_path: "/nix/store/sys-system-path"
+        etc_path: "/nix/store/sys-etc/etc"
+        systemd_path: "/nix/store/systemd-262.2"
+        firmware_path: "/nix/store/firmware/lib/firmware"
+        init_path: "/nix/store/hash605-nixos-system/init"
+        command_count: 12u64
+        packages: [
+            nixgen.model.SystemPackage { name: "coreutils", commands: 8u64, path: "/nix/store/aaa-coreutils" },
+            nixgen.model.SystemPackage { name: "sshd", commands: 4u64, path: "/nix/store/bbb-openssh" },
+        ]
+        units: [
+            nixgen.model.SystemUnit { name: "sshd.service", kind: "service", wanted_by: "multi-user.target" },
+            nixgen.model.SystemUnit { name: "sshd.socket", kind: "socket", wanted_by: "sockets.target" },
+        ]
+        env: [
+            nixgen.model.DevenvEnvVar { key: "EDITOR", value: "nano", source: "set-environment" },
+        ]
+        profile_dirs: [
+            nixgen.model.DevenvProfileDir { name: "bin", path: "/nix/store/sys-system-path/bin", count: 1418u64 },
+            nixgen.model.DevenvProfileDir { name: "lib", path: "/nix/store/sys-system-path/lib", count: 356u64 },
+        ]
+    }
+}
+
+test "system overview opens from o and renders metadata, units, env and packages" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, true))
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        assert st.view is .SystemInfo
+        assert st.system_info.store_path == "/nix/store/hash603-nixos-system"
+        assert st.system_info.label == "System #603"
+        assert st.system_info.error.contains("System generation store path not found")
+        let overview = sample_system_overview()
+        let store_path = overview.store_path.clone()
+        let version = overview.nixos_version.clone()
+        let commands = overview.command_count
+        let rows = build_system_info_rows(overview)
+        st.system_info = SystemInfoView {
+            store_path
+            label: "System #605"
+            version
+            commands
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+        }
+        let app = tui.TestApp.new<Msg>(130, 50)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("System overview")
+        assert app.contains("System #605")
+        assert app.contains("/nix/store/hash605-nixos-system")
+        assert app.contains("NIXOS 27.05.20261201.c555305")
+        assert app.contains("PATHS")
+        assert app.contains("SYSTEMD UNITS (2)")
+        assert app.contains("sshd.service")
+        assert app.contains("multi-user.target")
+        assert app.contains("ENVIRONMENT (1)")
+        assert app.contains("EDITOR")
+        assert app.contains("set-environment")
+        assert app.contains("COMMAND PACKAGES (2 · 12 commands)")
+        assert app.contains("coreutils")
+        assert app.contains("8 commands")
+        assert app.contains("PROFILE LAYOUT (2)")
+        assert app.contains("cmdline")
+        assert app.contains("quiet splash root=fstab")
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/nix/store/sys-system-path")
+        let _ = take_clipboard(mut st)
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+    }
+}
+
+test "o only opens overview on System tab" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.tab = .Home
+        st.home.push(sample_generation(.Home, 1u64, false, false))
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        assert st.view is .List
+        assert st.status.contains("only available on the System tab")
     }
 }
 

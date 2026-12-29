@@ -9,8 +9,6 @@ pub enum Msg {
     CompareFailed { id: u64, message: str }
     WhyLoaded { id: u64, text: str }
     WhyFailed { id: u64, message: str }
-    ContentsLoaded { id: u64, store_path: str, entries: Vec<nixgen.model.ClosureEntry> }
-    ContentsFailed { id: u64, store_path: str, message: str }
 }
 
 @derive(Copy, Eq, Show)
@@ -19,53 +17,10 @@ pub enum View {
     Compare
     Roots
     Why
-    Contents
     Reclaim
     Help
     DevenvInfo
-}
-
-@derive(Eq, Show)
-pub struct ContentsRequest {
-    pub id: u64
-    pub store_path: str
-}
-
-@derive(Eq, Show)
-pub struct ContentsCacheEntry {
-    pub store_path: str
-    pub entries: Vec<nixgen.model.ClosureEntry>
-}
-
-@derive(Eq, Show)
-pub struct ContentsView {
-    pub id: u64
-    pub store_path: str
-    pub label: str
-    pub loading: bool
-    pub error: str
-    pub entries: Vec<nixgen.model.ClosureEntry>
-    pub matches: Vec<u64>
-    pub query: str
-    pub query_prev: str
-    pub selected: u64
-    pub scroll: u64
-}
-
-pub fn ContentsView.new() -> ContentsView {
-    ContentsView {
-        id: 0u64
-        store_path: ""
-        label: ""
-        loading: false
-        error: ""
-        entries: Vec.new<nixgen.model.ClosureEntry>()
-        matches: Vec.new<u64>()
-        query: ""
-        query_prev: ""
-        selected: 0u64
-        scroll: 0u64
-    }
+    SystemInfo
 }
 
 @derive(Copy, Eq, Show)
@@ -79,6 +34,7 @@ pub enum InfoRowKind {
     Env
     Dir
     Root
+    Meta
     Note
 }
 
@@ -105,6 +61,31 @@ pub fn DevenvInfoView.new() -> DevenvInfoView {
     DevenvInfoView {
         project: ""
         label: ""
+        rows: Vec.new<DevenvInfoRow>()
+        error: ""
+        selected: 0u64
+        scroll: 0u64
+    }
+}
+
+@derive(Eq, Show)
+pub struct SystemInfoView {
+    pub store_path: str
+    pub label: str
+    pub version: str
+    pub commands: u64
+    pub rows: Vec<DevenvInfoRow>
+    pub error: str
+    pub selected: u64
+    pub scroll: u64
+}
+
+pub fn SystemInfoView.new() -> SystemInfoView {
+    SystemInfoView {
+        store_path: ""
+        label: ""
+        version: ""
+        commands: 0u64
         rows: Vec.new<DevenvInfoRow>()
         error: ""
         selected: 0u64
@@ -201,7 +182,6 @@ pub enum PromptKind {
     None
     Why
     Search
-    ContentsSearch
 }
 
 /// Whole-screen state owned by the TUI loop.
@@ -243,16 +223,13 @@ pub struct State {
     pub why: WhyView
     pub why_seq: u64
     pub why_outbox: Vec<WhyRequest>
-    pub contents: ContentsView
-    pub contents_seq: u64
-    pub contents_outbox: Vec<ContentsRequest>
-    pub contents_cache: Vec<ContentsCacheEntry>
     pub clipboard: Option<str>
     pub help_back: View
     pub help_scroll: u64
     pub reclaim_selected: u64
     pub reclaim_scroll: u64
     pub devenv_info: DevenvInfoView
+    pub system_info: SystemInfoView
 }
 
 pub fn State.new() -> State {
@@ -294,16 +271,13 @@ pub fn State.new() -> State {
         why: WhyView.new()
         why_seq: 0u64
         why_outbox: Vec.new<WhyRequest>()
-        contents: ContentsView.new()
-        contents_seq: 0u64
-        contents_outbox: Vec.new<ContentsRequest>()
-        contents_cache: Vec.new<ContentsCacheEntry>()
         clipboard: .None
         help_back: .List
         help_scroll: 0u64
         reclaim_selected: 0u64
         reclaim_scroll: 0u64
         devenv_info: DevenvInfoView.new()
+        system_info: SystemInfoView.new()
     }
 }
 
@@ -353,11 +327,6 @@ pub fn take_compare_requests(mut s: State) -> Vec<CompareRequest> {
 /// Takes queued why-depends requests for the background why worker.
 pub fn take_why_requests(mut s: State) -> Vec<WhyRequest> {
     std.mem.take(mut s.why_outbox)
-}
-
-/// Takes queued closure-contents requests for the background contents worker.
-pub fn take_contents_requests(mut s: State) -> Vec<ContentsRequest> {
-    std.mem.take(mut s.contents_outbox)
 }
 
 priv fn load_roots() -> (Vec<nixgen.model.GcRoot>, str) needs { nixgen.nix.NixBackend } {
@@ -427,7 +396,6 @@ priv fn prompt_selected_root(mut s: State) {
 
 priv fn cancel_prompt(mut s: State) {
     let was_search = s.prompt_kind is .Search
-    let was_contents = s.prompt_kind is .ContentsSearch
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
@@ -438,19 +406,12 @@ priv fn cancel_prompt(mut s: State) {
         s.search = s.search_prev.clone()
         update_matches(mut s, false)
     }
-    if was_contents {
-        s.contents.query = s.contents.query_prev.clone()
-        recompute_contents_matches(mut s, true)
-    }
 }
 
 priv fn sync_prompt_edit(mut s: State) {
     if s.prompt_kind is .Search {
         s.search = s.input.trim().clone()
         update_matches(mut s, true)
-    } else if s.prompt_kind is .ContentsSearch {
-        s.contents.query = s.input.trim().clone()
-        recompute_contents_matches(mut s, true)
     }
 }
 
@@ -466,13 +427,8 @@ priv fn open_search(mut s: State) {
 }
 
 priv fn submit_search(mut s: State) {
-    if s.prompt_kind is .ContentsSearch {
-        s.contents.query = s.input.trim().clone()
-        recompute_contents_matches(mut s, true)
-    } else {
-        s.search = s.input.trim().clone()
-        update_matches(mut s, false)
-    }
+    s.search = s.input.trim().clone()
+    update_matches(mut s, false)
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
@@ -545,7 +501,7 @@ priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         return .Redraw
     }
     if code == terminal.KEY_ENTER {
-        if s.prompt_kind is .Search || s.prompt_kind is .ContentsSearch {
+        if s.prompt_kind is .Search {
             submit_search(mut s)
         } else {
             submit_prompt(mut s)
@@ -1119,239 +1075,6 @@ priv fn handle_why_key(mut s: State, code: u32) -> tui.Action {
     .None
 }
 
-priv fn contents_cache_get(s: State, store_path: str) -> Option<Vec<nixgen.model.ClosureEntry>> {
-    for c in s.contents_cache {
-        if c.store_path == store_path { return .Some(c.entries.clone()) }
-    }
-    .None
-}
-
-priv fn contents_cache_put(mut s: State, store_path: str, entries: Vec<nixgen.model.ClosureEntry>) {
-    for i in 0..s.contents_cache.len() {
-        if s.contents_cache[i].store_path == store_path {
-            s.contents_cache[i].entries = entries.clone()
-            return
-        }
-    }
-    s.contents_cache.push(ContentsCacheEntry { store_path: store_path.clone(), entries: entries.clone() })
-}
-
-priv fn recompute_contents_matches(mut s: State, reset: bool) {
-    let query = s.contents.query.clone()
-    s.contents.matches = nixgen.model.search_closure_entries(query, s.contents.entries.view_of())
-    let n = s.contents.matches.len()
-    if reset || n == 0 {
-        s.contents.selected = 0u64
-        s.contents.scroll = 0u64
-    } else if s.contents.selected >= n {
-        s.contents.selected = n - 1
-    }
-}
-
-priv fn contents_entry_at(s: State, i: u64) -> nixgen.model.ClosureEntry {
-    let idx = if s.contents.matches.len() > i { s.contents.matches[i] } else { i }
-    if s.contents.entries.len() > idx { s.contents.entries[idx].clone() } else {
-        nixgen.model.ClosureEntry { path: "", name: "", closure_size: 0u64, nar_size: 0u64 }
-    }
-}
-
-priv fn open_contents(mut s: State) {
-    if s.selected >= active_len(s) {
-        s.status = "Select a generation first"
-        return
-    }
-    let g = active_generation(s, s.selected)
-    let label = if g.project.len() > 0 {
-        "${s.tab.label()} ${nixgen.model.basename(g.project)}"
-    } else {
-        "${s.tab.label()} #${g.number}"
-    }
-    s.contents_seq = s.contents_seq + 1
-    let id = s.contents_seq
-    let store_path = g.store_path.clone()
-    let cached = contents_cache_get(s, store_path)
-    s.contents = ContentsView {
-        id
-        store_path: store_path.clone()
-        label
-        loading: true
-        error: ""
-        entries: Vec.new<nixgen.model.ClosureEntry>()
-        matches: Vec.new<u64>()
-        query: ""
-        query_prev: ""
-        selected: 0u64
-        scroll: 0u64
-    }
-    match cached {
-        .Some(entries) => {
-            s.contents.loading = false
-            s.contents.entries = entries
-            recompute_contents_matches(mut s, true)
-        },
-        .None => {
-            s.contents_outbox.push(ContentsRequest { id, store_path: store_path.clone() })
-        },
-    }
-    s.view = .Contents
-    s.mode = .Normal
-    s.pending_g = false
-    s.status = ""
-}
-
-priv fn close_contents(mut s: State) {
-    s.view = .List
-    s.mode = .Normal
-    s.prompt_kind = .None
-    s.input = ""
-    s.pending_g = false
-    s.status = ""
-}
-
-priv fn retry_contents(mut s: State) {
-    if s.contents.store_path.len() == 0 { return }
-    let store_path = s.contents.store_path.clone()
-    match contents_cache_get(s, store_path) {
-        .Some(entries) => {
-            s.contents.loading = false
-            s.contents.error = ""
-            s.contents.entries = entries
-            recompute_contents_matches(mut s, false)
-        },
-        .None => {
-            s.contents_seq = s.contents_seq + 1
-            let id = s.contents_seq
-            s.contents.id = id
-            s.contents.loading = true
-            s.contents.error = ""
-            s.contents.entries.clear()
-            s.contents.matches.clear()
-            s.contents.selected = 0u64
-            s.contents.scroll = 0u64
-            s.contents_outbox.push(ContentsRequest { id, store_path: store_path.clone() })
-        },
-    }
-}
-
-priv fn open_contents_search(mut s: State) {
-    s.contents.query_prev = s.contents.query.clone()
-    s.prompt_kind = .ContentsSearch
-    s.prompt_root = ""
-    s.prompt_label = "Contents"
-    s.input = s.contents.query.clone()
-    s.mode = .Insert
-    s.pending_g = false
-    s.status = ""
-}
-
-priv fn clear_contents_search(mut s: State) {
-    if s.contents.query.len() == 0 { return }
-    s.contents.query = ""
-    s.contents.query_prev = ""
-    recompute_contents_matches(mut s, true)
-    s.status = ""
-}
-
-priv fn move_contents_down(mut s: State, amount: u64) {
-    let n = s.contents.matches.len()
-    if n == 0 { return }
-    let max = n - 1
-    let next = if amount > max { max } else { s.contents.selected + amount }
-    if next > max { s.contents.selected = max } else { s.contents.selected = next }
-}
-
-priv fn move_contents_up(mut s: State, amount: u64) {
-    if s.contents.selected <= amount { s.contents.selected = 0 } else { s.contents.selected = s.contents.selected - amount }
-}
-
-priv fn open_contents_why(mut s: State) {
-    let n = s.contents.matches.len()
-    if n == 0 || s.contents.selected >= n {
-        s.status = "No package selected"
-        return
-    }
-    let entry = contents_entry_at(s, s.contents.selected)
-    s.why_seq = s.why_seq + 1
-    let id = s.why_seq
-    let root_path = s.contents.store_path.clone()
-    let dependency = entry.path.clone()
-    s.why = WhyView {
-        id
-        back: .Contents
-        root_path: root_path.clone()
-        dependency: dependency.clone()
-        label: "Contents ${entry.name}"
-        loading: true
-        error: ""
-        lines: Vec.new<str>()
-        scroll: 0u64
-    }
-    s.why_outbox.push(WhyRequest { id, root_path, dependency })
-    s.view = .Why
-    s.pending_g = false
-    s.mode = .Normal
-    s.status = ""
-}
-
-priv fn handle_contents_key(mut s: State, code: u32) -> tui.Action {
-    if s.pending_g && code != K_G {
-        s.pending_g = false
-    }
-    if code == K_R {
-        retry_contents(mut s)
-        return .Redraw
-    }
-    if code == K_SLASH {
-        open_contents_search(mut s)
-        return .Redraw
-    }
-    if code == terminal.KEY_ESCAPE {
-        if s.contents.query.len() > 0 {
-            clear_contents_search(mut s)
-        } else {
-            close_contents(mut s)
-        }
-        return .Redraw
-    }
-    if code == K_H || code == terminal.KEY_LEFT {
-        close_contents(mut s)
-        return .Redraw
-    }
-    if code == K_J || code == terminal.KEY_DOWN {
-        move_contents_down(mut s, 1)
-        return .Redraw
-    }
-    if code == K_K || code == terminal.KEY_UP {
-        move_contents_up(mut s, 1)
-        return .Redraw
-    }
-    if code == K_G {
-        if s.pending_g {
-            s.pending_g = false
-            s.contents.selected = 0u64
-            s.contents.scroll = 0u64
-        } else {
-            s.pending_g = true
-        }
-        return .Redraw
-    }
-    if code == K_SHIFT_G || code == terminal.KEY_END {
-        let n = s.contents.matches.len()
-        if n > 0 { s.contents.selected = n - 1 }
-        return .Redraw
-    }
-    if code == terminal.KEY_HOME {
-        s.contents.selected = 0u64
-        s.contents.scroll = 0u64
-        return .Redraw
-    }
-    if code == K_W {
-        open_contents_why(mut s)
-        return .Redraw
-    }
-    .None
-}
-
 /// Takes a pending clipboard payload queued by a yank action.
 pub fn take_clipboard(mut s: State) -> Option<str> {
     let out = match s.clipboard {
@@ -1533,11 +1256,6 @@ priv fn selected_yank_path(s: State) -> Option<str> {
                 .Some(g.store_path.clone())
             }
         },
-        .Contents => {
-            if s.contents.selected >= s.contents.matches.len() { .None } else {
-                .Some(contents_entry_at(s, s.contents.selected).path)
-            }
-        },
         .Roots => {
             if s.roots_selected >= s.roots.len() { .None } else {
                 let r = s.roots[s.roots_selected]
@@ -1561,6 +1279,13 @@ priv fn selected_yank_path(s: State) -> Option<str> {
                 if row.path.len() > 0 { .Some(row.path.clone()) } else { .None }
             }
         },
+        .SystemInfo => {
+            let leaves = system_leaf_rows(s)
+            if s.system_info.selected >= leaves.len() { .None } else {
+                let row = s.system_info.rows[leaves[s.system_info.selected]]
+                if row.path.len() > 0 { .Some(row.path.clone()) } else { .None }
+            }
+        },
         _ => .None,
     }
 }
@@ -1572,7 +1297,7 @@ priv fn yank_current(mut s: State) {
             s.status = "Yanked ${path}"
         },
         .None => {
-            if s.view is .List || s.view is .Contents || s.view is .Roots || s.view is .Reclaim || s.view is .DevenvInfo {
+            if s.view is .List || s.view is .Roots || s.view is .Reclaim || s.view is .DevenvInfo || s.view is .SystemInfo {
                 s.status = "Nothing to yank"
             }
         },
@@ -1590,7 +1315,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  /                    fuzzy search the active tab")
     lines.push("  Space                mark generation for comparison")
     lines.push("  c / Enter            compare generation; on Devenv tab open environment overview")
-    lines.push("  o                    browse closure contents for selected generation")
+    lines.push("  o                    open the System overview for selected System generation")
     lines.push("  w                    why-depends prompt for selected generation")
     lines.push("  R                    read-only GC roots view")
     lines.push("  e                    read-only reclaim estimate for old generations")
@@ -1598,16 +1323,6 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  r                    reload config, generations, and sizes")
     lines.push("  ?                    toggle this help")
     lines.push("  q                    quit")
-    lines.push("")
-    lines.push("CLOSURE CONTENTS")
-    lines.push("  j / k, Ctrl-D/U      move package selection")
-    lines.push("  gg / G, Home / End   top / bottom")
-    lines.push("  /                    fuzzy search packages by name or store path")
-    lines.push("  Esc                  cancel prompt, clear filter, or go back")
-    lines.push("  h / Left             return to generation list")
-    lines.push("  w                    why-depends from this generation to the selected package")
-    lines.push("  y                    yank selected package store path")
-    lines.push("  r                    retry or reload closure contents")
     lines.push("")
     lines.push("COMPARE VIEW (System / Home)")
     lines.push("  j / k, Ctrl-D/U      scroll diff lines")
@@ -1622,6 +1337,14 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  y                    yank selected path (app target, env path, root, etc.)")
     lines.push("  r                    reload Devenv environment data")
     lines.push("  Esc / c / h / Left   return to generation list")
+    lines.push("")
+    lines.push("SYSTEM OVERVIEW (press o on a System row)")
+    lines.push("  Shows paths, kernel/boot metadata, systemd units, environment, packages, layout")
+    lines.push("  j / k, Ctrl-D/U      move selected item")
+    lines.push("  gg / G, Home / End   top / bottom")
+    lines.push("  y                    yank selected path (system path, kernel, package, env path, etc.)")
+    lines.push("  r                    reload system overview")
+    lines.push("  Esc / o / c / h / Left   return to generation list")
     lines.push("")
     lines.push("GC ROOTS VIEW")
     lines.push("  j / k, Ctrl-D/U      move root selection")
@@ -1735,6 +1458,196 @@ priv fn build_devenv_info_rows(move overview: nixgen.model.DevenvOverview) -> Ve
     rows
 }
 
+priv fn build_system_info_rows(move overview: nixgen.model.SystemOverview) -> Vec<DevenvInfoRow> {
+    let rows = Vec.new<DevenvInfoRow>()
+    rows.push(info_heading("\u{25B8} PATHS"))
+    let system_store = overview.store_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "system", c2: "", c3: system_store.clone(), path: system_store })
+    let system_path = overview.system_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "system-path", c2: "", c3: system_path.clone(), path: system_path })
+    let etc_path = overview.etc_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "etc", c2: "", c3: etc_path.clone(), path: etc_path })
+    let systemd_path = overview.systemd_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "systemd", c2: "", c3: systemd_path.clone(), path: systemd_path })
+    let kernel_path = overview.kernel_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "kernel", c2: "", c3: kernel_path.clone(), path: kernel_path })
+    let initrd_path = overview.initrd_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "initrd", c2: "", c3: initrd_path.clone(), path: initrd_path })
+    let init_path = overview.init_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "init", c2: "", c3: init_path.clone(), path: init_path })
+    let firmware_path = overview.firmware_path
+    rows.push(DevenvInfoRow { kind: .Path, c1: "firmware", c2: "", c3: firmware_path.clone(), path: firmware_path })
+
+    rows.push(info_heading("\u{25B8} SYSTEM"))
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "nixos", c2: "", c3: overview.nixos_version, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "arch", c2: "", c3: overview.system_arch, path: "" })
+    let config_name = if overview.config_name.len() > 0 { overview.config_name } else { "(unnamed)" }
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "config", c2: "", c3: config_name, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "kernel", c2: "", c3: overview.kernel_package, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "initrd", c2: "", c3: overview.initrd_package, path: "" })
+    rows.push(DevenvInfoRow { kind: .Meta, c1: "cmdline", c2: "", c3: overview.kernel_params, path: "" })
+
+    rows.push(info_heading("\u{25B8} SYSTEMD UNITS (${overview.units.len()})"))
+    if overview.units.len() == 0 {
+        rows.push(info_note("  No enabled systemd units found"))
+    } else {
+        for i in 0..overview.units.len() {
+            let unit = overview.units[i].clone()
+            rows.push(DevenvInfoRow { kind: .Service, c1: unit.name, c2: unit.kind, c3: unit.wanted_by, path: "" })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} ENVIRONMENT (${overview.env.len()})"))
+    if overview.env.len() == 0 {
+        rows.push(info_note("  No environment variables found in etc/set-environment"))
+    } else {
+        for i in 0..overview.env.len() {
+            let entry = overview.env[i].clone()
+            let path = if entry.value.starts_with("/") { entry.value.clone() } else { "" }
+            rows.push(DevenvInfoRow { kind: .Env, c1: entry.key, c2: entry.value, c3: entry.source, path })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} COMMAND PACKAGES (${overview.packages.len()} · ${overview.command_count} commands)"))
+    if overview.packages.len() == 0 {
+        rows.push(info_note("  No commands found in system-path/bin"))
+    } else {
+        for i in 0..overview.packages.len() {
+            let pkg = overview.packages[i].clone()
+            let count = "${pkg.commands} commands"
+            rows.push(DevenvInfoRow { kind: .App, c1: pkg.name, c2: count, c3: pkg.path.clone(), path: pkg.path })
+        }
+    }
+
+    rows.push(info_heading("\u{25B8} PROFILE LAYOUT (${overview.profile_dirs.len()})"))
+    if overview.profile_dirs.len() == 0 {
+        rows.push(info_note("  No system-path directories found"))
+    } else {
+        for i in 0..overview.profile_dirs.len() {
+            let dir = overview.profile_dirs[i].clone()
+            let count = "${dir.count} entries"
+            rows.push(DevenvInfoRow { kind: .Dir, c1: dir.name, c2: count, c3: dir.path.clone(), path: dir.path })
+        }
+    }
+    rows
+}
+
+priv fn load_system_overview(store_path: str) -> (nixgen.model.SystemOverview, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let overview = nixgen.nix.NixBackend.system_overview(store_path)?
+        (overview, "")
+    } catch {
+        nixgen.nix.NixError { message } => (nixgen.model.SystemOverview.new(), message),
+    }
+}
+
+priv fn open_system_overview(mut s: State) needs { nixgen.nix.NixBackend } {
+    if s.selected >= active_len(s) {
+        s.status = "Select a System generation first"
+        return
+    }
+    let g = active_generation(s, s.selected)
+    let (overview, err) = load_system_overview(g.store_path)
+    let version = overview.nixos_version.clone()
+    let commands = overview.command_count
+    let rows = if err.len() == 0 { build_system_info_rows(overview) } else { Vec.new<DevenvInfoRow>() }
+    s.system_info = SystemInfoView {
+        store_path: g.store_path.clone()
+        label: "System #${g.number}"
+        version
+        commands
+        rows
+        error: err
+        selected: 0u64
+        scroll: 0u64
+    }
+    s.view = .SystemInfo
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn close_system_info(mut s: State) {
+    s.view = .List
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn reload_system_info(mut s: State) needs { nixgen.nix.NixBackend } {
+    if s.system_info.store_path.len() == 0 { return }
+    let (overview, err) = load_system_overview(s.system_info.store_path)
+    let version = overview.nixos_version.clone()
+    let commands = overview.command_count
+    let rows = if err.len() == 0 { build_system_info_rows(overview) } else { Vec.new<DevenvInfoRow>() }
+    s.system_info.version = version
+    s.system_info.commands = commands
+    s.system_info.rows = rows
+    s.system_info.error = err
+    s.status = "Reloaded System overview"
+}
+
+priv fn system_leaf_rows(s: State) -> Vec<u64> {
+    selectable_leaf_rows(s.system_info.rows.view_of())
+}
+
+priv fn move_system_info_down(mut s: State, amount: u64) {
+    let n = system_leaf_rows(s).len()
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.system_info.selected + amount }
+    if next > max { s.system_info.selected = max } else { s.system_info.selected = next }
+}
+
+priv fn move_system_info_up(mut s: State, amount: u64) {
+    if s.system_info.selected <= amount {
+        s.system_info.selected = 0u64
+    } else {
+        s.system_info.selected = s.system_info.selected - amount
+    }
+}
+
+priv fn handle_system_info_key(mut s: State, code: u32) -> tui.Action needs { nixgen.nix.NixBackend } {
+    if s.pending_g && code != K_G { s.pending_g = false }
+    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT || code == K_O || code == K_C {
+        close_system_info(mut s)
+        return .Redraw
+    }
+    if code == K_R {
+        reload_system_info(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_system_info_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_system_info_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.system_info.selected = 0u64
+            s.system_info.scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = system_leaf_rows(s).len()
+        if n > 0 { s.system_info.selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.system_info.selected = 0u64
+        s.system_info.scroll = 0u64
+        return .Redraw
+    }
+    .None
+}
+
 priv fn load_devenv_overview(project: str) -> (nixgen.model.DevenvOverview, str) needs { nixgen.nix.NixBackend } {
     try {
         let overview = nixgen.nix.NixBackend.devenv_overview(project)?
@@ -1784,13 +1697,17 @@ priv fn reload_devenv_info(mut s: State) needs { nixgen.nix.NixBackend } {
     s.status = "Reloaded Devenv environment"
 }
 
-priv fn info_leaf_rows(s: State) -> Vec<u64> {
+priv fn selectable_leaf_rows(rows: [DevenvInfoRow]) -> Vec<u64> {
     let out = Vec.new<u64>()
-    for i in 0..s.devenv_info.rows.len() {
-        let kind = s.devenv_info.rows[i].kind
+    for i in 0..rows.len() {
+        let kind = rows[i].kind
         if !(kind is .Heading || kind is .Note) { out.push(i) }
     }
     out
+}
+
+priv fn info_leaf_rows(s: State) -> Vec<u64> {
+    selectable_leaf_rows(s.devenv_info.rows.view_of())
 }
 
 priv fn move_devenv_info_down(mut s: State, amount: u64) {
@@ -1863,14 +1780,14 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_roots_down(mut s, half_page(s))
         } else if s.view is .Why {
             scroll_why_down(mut s, half_page(s))
-        } else if s.view is .Contents {
-            move_contents_down(mut s, half_page(s))
         } else if s.view is .Reclaim {
             move_reclaim_down(mut s, half_page(s))
         } else if s.view is .Help {
             scroll_help_down(mut s, half_page(s))
         } else if s.view is .DevenvInfo {
             move_devenv_info_down(mut s, half_page(s))
+        } else if s.view is .SystemInfo {
+            move_system_info_down(mut s, half_page(s))
         } else {
             move_down(mut s, half_page(s))
         }
@@ -1884,14 +1801,14 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_roots_up(mut s, half_page(s))
         } else if s.view is .Why {
             scroll_why_up(mut s, half_page(s))
-        } else if s.view is .Contents {
-            move_contents_up(mut s, half_page(s))
         } else if s.view is .Reclaim {
             move_reclaim_up(mut s, half_page(s))
         } else if s.view is .Help {
             scroll_help_up(mut s, half_page(s))
         } else if s.view is .DevenvInfo {
             move_devenv_info_up(mut s, half_page(s))
+        } else if s.view is .SystemInfo {
+            move_system_info_up(mut s, half_page(s))
         } else {
             move_up(mut s, half_page(s))
         }
@@ -1918,9 +1835,6 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     if s.view is .Why {
         return handle_why_key(mut s, code)
     }
-    if s.view is .Contents {
-        return handle_contents_key(mut s, code)
-    }
     if s.view is .Reclaim {
         return handle_reclaim_key(mut s, code)
     }
@@ -1929,6 +1843,9 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     }
     if s.view is .DevenvInfo {
         return handle_devenv_info_key(mut s, code)
+    }
+    if s.view is .SystemInfo {
+        return handle_system_info_key(mut s, code)
     }
     if s.pending_g && code != K_G {
         s.pending_g = false
@@ -2001,7 +1918,11 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         return .Redraw
     }
     if code == K_O {
-        open_contents(mut s)
+        if s.tab is .System {
+            open_system_overview(mut s)
+        } else {
+            s.status = "System overview is only available on the System tab"
+        }
         return .Redraw
     }
     if code == K_E {
@@ -2084,27 +2005,6 @@ pub fn update(mut s: State, move msg: Msg) -> tui.Action needs { nixgen.nix.NixB
                 s.why.loading = false
                 s.why.error = message
                 s.why.lines.clear()
-            }
-            .Redraw
-        },
-        .ContentsLoaded { id, store_path, entries } => {
-            contents_cache_put(mut s, store_path.clone(), entries.clone())
-            if id == s.contents.id && store_path == s.contents.store_path {
-                s.contents.loading = false
-                s.contents.error = ""
-                s.contents.entries = entries
-                recompute_contents_matches(mut s, false)
-            }
-            .Redraw
-        },
-        .ContentsFailed { id, store_path, message } => {
-            if id == s.contents.id && store_path == s.contents.store_path {
-                s.contents.loading = false
-                s.contents.error = message
-                s.contents.entries.clear()
-                s.contents.matches.clear()
-                s.contents.selected = 0u64
-                s.contents.scroll = 0u64
             }
             .Redraw
         },
@@ -2192,26 +2092,6 @@ pub fn why_worker(
     }
 }
 
-/// Background worker: runs closure-contents queries off the UI thread and wakes the UI.
-pub fn contents_worker(
-    req_ch: std.sync.Channel<ContentsRequest>,
-    out: std.sync.Sink<Msg>,
-    waker: terminal.Waker,
-) needs { std.sys.Process, terminal.TermWakeSys } {
-    loop {
-        let req = try { std.sync.Channel.recv(req_ch)? } catch {
-            std.sync.ChannelClosed {} => break,
-        }
-        let msg: Msg = try {
-            let entries = nixgen.nix.fetch_closure_entries(req.store_path)?
-            Msg.ContentsLoaded { id: req.id, store_path: req.store_path.clone(), entries }
-        } catch {
-            nixgen.nix.NixError { message } => Msg.ContentsFailed { id: req.id, store_path: req.store_path.clone(), message },
-        }
-        if !send_msg(out, waker, move msg) { break }
-    }
-}
-
 priv fn size_label(s: State, path: str) -> str {
     match nixgen.model.SizeCache.get(s.cache, path) {
         .Some(bytes) => nixgen.model.format_size(bytes),
@@ -2229,7 +2109,7 @@ priv fn draw_titlebar(mut v: tui.View<Msg>, th: tui.Theme, hint: str) {
 }
 
 priv fn draw_prompt(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
-    if s.prompt_kind is .Search || s.prompt_kind is .ContentsSearch {
+    if s.prompt_kind is .Search {
         v.row_keyed("search-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
             v.text(" / ", foreground: th.accent.foreground, bold: true)
             v.text(s.input, foreground: th.text.foreground)
@@ -2410,105 +2290,94 @@ priv fn draw_why(mut s: State, mut v: tui.View<Msg>) {
     }
 }
 
-priv fn draw_contents(mut s: State, mut v: tui.View<Msg>) {
+priv fn draw_info_list(
+    mut v: tui.View<Msg>,
+    rows: [DevenvInfoRow],
+    error: str,
+    scroll: u32,
+    total_rows: u64,
+    has_sel: bool,
+    sel_idx: u64,
+    list_key: str,
+    empty_msg: str,
+) {
     let th = v.theme()
-    let prompt_h: u64 = if s.mode is .Insert { 1 } else { 0 }
-    let used = 8 + prompt_h
-    let list_h = if s.rows > used { s.rows - used } else { 1 }
-    let total = s.contents.entries.len()
-    let count = s.contents.matches.len()
-    if count == 0 {
-        s.contents.selected = 0u64
-        s.contents.scroll = 0u64
+    if error.len() > 0 {
+        v.text(" ${error}", foreground: th.danger.foreground, wrap: true)
+        v.text(" Press r to retry, Esc to go back.", foreground: th.quiet.foreground, dim: true)
+    } else if total_rows == 0 {
+        v.text(" ${empty_msg}", foreground: th.quiet.foreground)
+        v.text(" Press Esc to go back.", foreground: th.faint.foreground, dim: true)
     } else {
-        if s.contents.selected >= count { s.contents.selected = count - 1 }
-        if s.contents.selected < s.contents.scroll { s.contents.scroll = s.contents.selected }
-        if s.contents.selected >= s.contents.scroll + list_h { s.contents.scroll = s.contents.selected - list_h + 1 }
-        let max_scroll = if count <= list_h { 0u64 } else { count - list_h }
-        if s.contents.scroll > max_scroll { s.contents.scroll = max_scroll }
-    }
-    let pos = if count == 0 {
-        "0/0"
-    } else {
-        let top = if s.contents.scroll >= count { count - 1 } else { s.contents.scroll }
-        "${top + 1}/${count}"
-    }
-    let state_label = if s.contents.loading {
-        "loading"
-    } else if s.contents.error.len() > 0 {
-        "failed"
-    } else if s.contents.query.len() > 0 {
-        "${count}/${total} packages"
-    } else {
-        "${total} packages"
-    }
-    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
-        draw_titlebar(mut v, th, "read-only · Esc back · / search · w why")
-        v.col_keyed("contents-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
-            v.row_keyed("contents-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
-                v.text("Closure contents", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
-                v.text(s.contents.label, foreground: th.accent.foreground, bold: true)
-                v.spacer(.Fill, .fixed(1))
-                if s.contents.query.len() > 0 {
-                    v.text("filter \"${s.contents.query}\" ", foreground: th.warn.foreground)
-                }
-            }
-            v.row_keyed("contents-root", width: .Fill, height: .fixed(1), gap: 1) { v =>
-                v.text("ROOT", width: .fixed(6), foreground: th.faint.foreground, bold: true)
-                v.text(s.contents.store_path, width: .Fill, foreground: th.quiet.foreground)
-            }
-            v.row_keyed("contents-columns", width: .Fill, height: .fixed(1), gap: 1, background: th.sunken) { v =>
-                v.text("", width: .fixed(1))
-                v.text("CLOSURE", width: .fixed(10), foreground: th.title.foreground, bold: true)
-                v.text("NAR", width: .fixed(10), foreground: th.title.foreground, bold: true)
-                v.text("PACKAGE", width: .fixed(34), foreground: th.title.foreground, bold: true)
-                v.text("STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
-            }
-            v.divider(foreground: th.border, border: .Single)
-            if s.contents.error.len() > 0 {
-                v.text(" ${s.contents.error}", foreground: th.danger.foreground, wrap: true)
-                v.text(" Press r to retry, Esc to go back.", foreground: th.quiet.foreground, dim: true)
-            } else if s.contents.loading {
-                v.text(" Loading closure contents…", foreground: th.quiet.foreground)
-            } else if total == 0 {
-                v.text(" No packages in closure.", foreground: th.quiet.foreground)
-                v.text(" Press Esc to go back.", foreground: th.faint.foreground, dim: true)
-            } else if count == 0 {
-                v.text(" No packages match \"${s.contents.query}\".", foreground: th.warn.foreground)
-                v.text(" Press Esc to clear the filter.", foreground: th.faint.foreground, dim: true)
-            } else {
-                v.scroll("contents-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.contents.scroll.to_u32(), scrollbar: true }) { v =>
-                    for i in 0..count {
-                        let e = contents_entry_at(s, i)
-                        let is_sel = i == s.contents.selected
-                        let row_bg = if is_sel { th.selected } else { th.base }
-                        let cursor = if is_sel { ">" } else { " " }
-                        let fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
-                        let path_fg = if is_sel { th.text.foreground } else { th.faint.foreground }
-                        v.row_keyed("contents-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+        v.scroll(list_key, tui.Scroll { width: .Fill, height: .Fill, offset_y: scroll, scrollbar: true }) { v =>
+            for i in 0..total_rows {
+                let row = rows[i]
+                if row.kind is .Heading {
+                    v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), background: th.raised) { v =>
+                        v.text(" ${row.c1}", width: .Fill, foreground: th.accent.foreground, bold: true)
+                    }
+                } else {
+                    let is_sel = has_sel && i == sel_idx
+                    let row_bg = if is_sel { th.selected } else { th.base }
+                    let cursor = if is_sel { ">" } else { " " }
+                    let fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
+                    let faint_fg = if is_sel { th.text.foreground } else { th.faint.foreground }
+                    if row.kind is .Note {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1)) { v =>
+                            v.text(row.c1, width: .Fill, foreground: th.faint.foreground, dim: true)
+                        }
+                    } else if row.kind is .App {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
                             v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                            v.text(nixgen.model.format_size(e.closure_size), width: .fixed(10), foreground: fg)
-                            v.text(nixgen.model.format_size(e.nar_size), width: .fixed(10), foreground: fg)
-                            v.text(e.name, width: .fixed(34), foreground: fg, bold: is_sel)
-                            v.text(e.path, width: .Fill, foreground: path_fg)
+                            v.text(row.c1, width: .fixed(26), foreground: fg, bold: is_sel)
+                            v.text(row.c2, width: .fixed(34), foreground: faint_fg)
+                            v.text(row.c3, width: .Fill, foreground: faint_fg)
+                        }
+                    } else if row.kind is .Service || row.kind is .Process || row.kind is .Task {
+                        let kind_fg = if row.kind is .Service { th.warn.foreground } else if row.kind is .Process { th.ok.foreground } else { th.link.foreground }
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(34), foreground: fg, bold: is_sel)
+                            v.text(row.c2, width: .fixed(12), foreground: kind_fg, bold: true)
+                            v.text(row.c3, width: .Fill, foreground: faint_fg)
+                        }
+                    } else if row.kind is .Env {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(32), foreground: if is_sel { fg } else { th.accent.foreground }, bold: true)
+                            v.text(row.c2, width: .Fill, foreground: fg)
+                            v.text(row.c3, width: .fixed(16), foreground: faint_fg)
+                        }
+                    } else if row.kind is .Dir {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(14), foreground: fg, bold: is_sel)
+                            v.text(row.c2, width: .fixed(16), foreground: faint_fg)
+                            v.text(row.c3, width: .Fill, foreground: faint_fg)
+                        }
+                    } else if row.kind is .Root {
+                        let state_fg = if row.c2 == "dangling" { th.danger.foreground } else { th.ok.foreground }
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(36), foreground: fg, bold: is_sel)
+                            v.text(row.c2, width: .fixed(10), foreground: state_fg, bold: true)
+                            v.text(row.c3, width: .Fill, foreground: faint_fg)
+                        }
+                    } else if row.kind is .Path {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(10), foreground: th.faint.foreground, bold: true)
+                            v.text(row.c3, width: .Fill, foreground: fg)
+                        }
+                    } else if row.kind is .Meta {
+                        v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(row.c1, width: .fixed(16), foreground: th.faint.foreground, bold: true)
+                            v.text(row.c3, width: .Fill, foreground: fg)
                         }
                     }
                 }
             }
-        }
-        if s.mode is .Insert {
-            draw_prompt(mut v, s, th)
-        }
-        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
-            v.badge(" CONTENTS ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
-            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
-            v.text("│", foreground: th.faint.foreground)
-            v.text(" ${s.contents.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
-            if s.status.len() > 0 {
-                v.text(" ${s.status} ", foreground: th.quiet.foreground)
-            }
-            v.spacer(.Fill, .fixed(1))
-            v.text("${state_label}  ${pos} ", foreground: th.quiet.foreground)
         }
     }
 }
@@ -2590,84 +2459,117 @@ priv fn draw_devenv_info(mut s: State, mut v: tui.View<Msg>) {
                 v.spacer(.Fill, .fixed(1))
             }
             v.divider(foreground: th.border, border: .Single)
-            if s.devenv_info.error.len() > 0 {
-                v.text(" ${s.devenv_info.error}", foreground: th.danger.foreground, wrap: true)
-                v.text(" Press r to retry, Esc to go back.", foreground: th.quiet.foreground, dim: true)
-            } else if total_rows == 0 {
-                v.text(" No environment data found.", foreground: th.quiet.foreground)
-                v.text(" Press Esc to go back.", foreground: th.faint.foreground, dim: true)
-            } else {
-                v.scroll("devenv-info-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.devenv_info.scroll.to_u32(), scrollbar: true }) { v =>
-                    for i in 0..total_rows {
-                        let row = s.devenv_info.rows[i]
-                        if row.kind is .Heading {
-                            v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), background: th.raised) { v =>
-                                v.text(" ${row.c1}", width: .Fill, foreground: th.accent.foreground, bold: true)
-                            }
-                        } else {
-                            let is_sel = has_sel && i == sel_idx
-                            let row_bg = if is_sel { th.selected } else { th.base }
-                            let cursor = if is_sel { ">" } else { " " }
-                            let fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
-                            let faint_fg = if is_sel { th.text.foreground } else { th.faint.foreground }
-                            if row.kind is .Note {
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1)) { v =>
-                                    v.text(row.c1, width: .Fill, foreground: th.faint.foreground, dim: true)
-                                }
-                            } else if row.kind is .App {
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
-                                    v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                                    v.text(row.c1, width: .fixed(26), foreground: fg, bold: is_sel)
-                                    v.text(row.c2, width: .fixed(34), foreground: faint_fg)
-                                    v.text(row.c3, width: .Fill, foreground: faint_fg)
-                                }
-                            } else if row.kind is .Service || row.kind is .Process || row.kind is .Task {
-                                let kind_fg = if row.kind is .Service { th.warn.foreground } else if row.kind is .Process { th.ok.foreground } else { th.link.foreground }
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
-                                    v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                                    v.text(row.c1, width: .fixed(34), foreground: fg, bold: is_sel)
-                                    v.text(row.c2, width: .fixed(12), foreground: kind_fg, bold: true)
-                                    v.text(row.c3, width: .Fill, foreground: faint_fg)
-                                }
-                            } else if row.kind is .Env {
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
-                                    v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                                    v.text(row.c1, width: .fixed(32), foreground: if is_sel { fg } else { th.accent.foreground }, bold: true)
-                                    v.text(row.c2, width: .Fill, foreground: fg)
-                                    v.text(row.c3, width: .fixed(14), foreground: faint_fg)
-                                }
-                            } else if row.kind is .Dir {
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
-                                    v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                                    v.text(row.c1, width: .fixed(14), foreground: fg, bold: is_sel)
-                                    v.text(row.c2, width: .fixed(16), foreground: faint_fg)
-                                    v.text(row.c3, width: .Fill, foreground: faint_fg)
-                                }
-                            } else if row.kind is .Root {
-                                let state_fg = if row.c2 == "dangling" { th.danger.foreground } else { th.ok.foreground }
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
-                                    v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                                    v.text(row.c1, width: .fixed(36), foreground: fg, bold: is_sel)
-                                    v.text(row.c2, width: .fixed(10), foreground: state_fg, bold: true)
-                                    v.text(row.c3, width: .Fill, foreground: faint_fg)
-                                }
-                            } else if row.kind is .Path {
-                                v.row_keyed("info-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
-                                    v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
-                                    v.text(row.c1, width: .fixed(10), foreground: th.faint.foreground, bold: true)
-                                    v.text(row.c3, width: .Fill, foreground: fg)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            draw_info_list(
+                mut v,
+                s.devenv_info.rows.view_of(),
+                s.devenv_info.error,
+                s.devenv_info.scroll.to_u32(),
+                total_rows,
+                has_sel,
+                sel_idx,
+                "devenv-info-list",
+                "No environment data found.",
+            )
         }
         v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
             v.badge(" DEVENV ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
             v.text(" nixgen ", foreground: th.text.foreground, bold: true)
             v.text("│", foreground: th.faint.foreground)
             v.text(" ${s.devenv_info.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            v.text("${leaf_count} items  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
+priv fn draw_system_info(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let list_h = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let leaves = system_leaf_rows(s)
+    let leaf_count = leaves.len()
+    let has_sel = leaf_count > 0
+    if has_sel && s.system_info.selected >= leaf_count { s.system_info.selected = leaf_count - 1 }
+    let sel_idx = if has_sel { leaves[s.system_info.selected] } else { 0u64 }
+    let total_rows = s.system_info.rows.len()
+    if has_sel {
+        if sel_idx < s.system_info.scroll { s.system_info.scroll = sel_idx }
+        if sel_idx >= s.system_info.scroll + list_h { s.system_info.scroll = sel_idx - list_h + 1 }
+        let max_scroll = if total_rows <= list_h { 0u64 } else { total_rows - list_h }
+        if s.system_info.scroll > max_scroll { s.system_info.scroll = max_scroll }
+    } else {
+        s.system_info.scroll = 0u64
+    }
+    let packages = 0u64
+    let units = 0u64
+    let envs = 0u64
+    let dirs = 0u64
+    for row in s.system_info.rows {
+        match row.kind {
+            .App => packages = packages + 1,
+            .Service => units = units + 1,
+            .Env => envs = envs + 1,
+            .Dir => dirs = dirs + 1,
+            _ => (),
+        }
+    }
+    let pos = if leaf_count == 0 {
+        "0/0"
+    } else {
+        "${s.system_info.selected + 1}/${leaf_count}"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · Esc/o back · j/k scroll · y yank")
+        v.col_keyed("system-info-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("system-info-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("System overview", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(s.system_info.label, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.row_keyed("system-info-store", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("SYSTEM", width: .fixed(8), foreground: th.faint.foreground, bold: true)
+                v.text(s.system_info.store_path, width: .Fill, foreground: th.quiet.foreground)
+            }
+            v.row_keyed("system-info-summary", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("NIXOS", foreground: th.faint.foreground, bold: true)
+                v.text("${s.system_info.version}", foreground: th.accent.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("PKGS", foreground: th.faint.foreground, bold: true)
+                v.text("${packages}", foreground: th.accent.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("CMDS", foreground: th.faint.foreground, bold: true)
+                v.text("${s.system_info.commands}", foreground: th.ok.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("UNITS", foreground: th.faint.foreground, bold: true)
+                v.text("${units}", foreground: th.warn.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("ENV", foreground: th.faint.foreground, bold: true)
+                v.text("${envs}", foreground: th.link.foreground, bold: true)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("DIRS", foreground: th.faint.foreground, bold: true)
+                v.text("${dirs}", foreground: th.quiet.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+            }
+            v.divider(foreground: th.border, border: .Single)
+            draw_info_list(
+                mut v,
+                s.system_info.rows.view_of(),
+                s.system_info.error,
+                s.system_info.scroll.to_u32(),
+                total_rows,
+                has_sel,
+                sel_idx,
+                "system-info-list",
+                "No system overview data found.",
+            )
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" SYSTEM ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.system_info.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
             if s.status.len() > 0 {
                 v.text(" ${s.status} ", foreground: th.quiet.foreground)
             }
@@ -2945,10 +2847,6 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         draw_why(mut s, mut v)
         return
     }
-    if s.view is .Contents {
-        draw_contents(mut s, mut v)
-        return
-    }
     if s.view is .Reclaim {
         draw_reclaim(mut s, mut v)
         return
@@ -2959,6 +2857,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.view is .DevenvInfo {
         draw_devenv_info(mut s, mut v)
+        return
+    }
+    if s.view is .SystemInfo {
+        draw_system_info(mut s, mut v)
         return
     }
     let th = v.theme()
@@ -3005,7 +2907,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        draw_titlebar(mut v, th, "read-only · ? help · / search · o contents")
+        draw_titlebar(mut v, th, "read-only · ? help · / search · o system overview")
 
         // System / Home / Devenv tab strip
         let tabs = Vec.with_capacity<tui.kit.TabItem>(3)

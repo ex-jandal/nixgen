@@ -537,15 +537,6 @@ pub fn devenv_project_root(path: str) -> Option<str> {
     .None
 }
 
-/// One store path inside a closure, with its closure and NAR sizes.
-@derive(Eq, Show)
-pub struct ClosureEntry {
-    pub path: str
-    pub name: str
-    pub closure_size: u64
-    pub nar_size: u64
-}
-
 /// Strips the 32-character Nix store hash prefix from a store basename.
 pub fn package_name(store_path: str) -> str {
     let base = basename(store_path)
@@ -553,35 +544,6 @@ pub fn package_name(store_path: str) -> str {
         return base[33..].clone()
     }
     base
-}
-
-/// Sorts closure entries by closure size descending, then package name ascending.
-pub fn sort_closure_entries(mut entries: Vec<ClosureEntry>) {
-    entries.sort_by { a, b =>
-        if a.closure_size != b.closure_size {
-            b.closure_size.cmp(a.closure_size)
-        } else {
-            a.name.cmp(b.name)
-        }
-    }
-}
-
-/// Fuzzy-matches closure entries by package name and full store path.
-pub fn search_closure_entries(query: str, entries: [ClosureEntry]) -> Vec<u64> {
-    let out = Vec.with_capacity<u64>(entries.len())
-    let q = query.trim()
-    if q.len() == 0 {
-        for i in 0..entries.len() { out.push(i) }
-        return out
-    }
-    let lines = Vec.with_capacity<str>(entries.len())
-    for e in entries {
-        lines.push("${e.name} ${e.path}")
-    }
-    let matcher = fuzzy.Matcher.new(.Smart)
-    let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
-    for r in ranked { out.push(r.index) }
-    out
 }
 
 /// Old generations that are not protected as current or booted.
@@ -624,7 +586,7 @@ pub struct DevenvApp {
     pub target: str
 }
 
-/// An environment variable shown in the Devenv environment overview.
+/// An environment variable shown in an overview view.
 @derive(Eq, Show)
 pub struct DevenvEnvVar {
     pub key: str
@@ -700,18 +662,24 @@ pub fn DevenvConfigInfo.new() -> DevenvConfigInfo {
     }
 }
 
-/// Extracts the package name from a store path or a path inside one.
-pub fn store_package_name(target: str) -> str {
+/// Extracts the top-level `/nix/store/<name>` root from a path inside a store package.
+pub fn store_root(target: str) -> str {
     let prefix = "/nix/store/"
-    if !target.starts_with(prefix) {
-        return package_name(target)
-    }
+    if !target.starts_with(prefix) { return "" }
     let rel = target[prefix.len()..]
     let end = rel.len()
     for i in 0..rel.len() {
         if rel.byte(i) == 47u8 { end = i; break }
     }
-    package_name(rel[..end].clone())
+    let base = rel[..end].clone()
+    "${prefix}${base}"
+}
+
+/// Extracts the package name from a store path or a path inside one.
+pub fn store_package_name(target: str) -> str {
+    let root = store_root(target)
+    if root.len() > 0 { return package_name(root) }
+    package_name(target)
 }
 
 priv fn is_env_var_name(name: str) -> bool {
@@ -803,29 +771,44 @@ priv fn push_str_unique(mut out: Vec<str>, value: str) {
     out.push(value.clone())
 }
 
-/// Parses key=value assignments from `.devenv/shell-env.sh`, skipping Nix build noise.
-pub fn parse_shell_env(text: str) -> Vec<DevenvEnvVar> {
+priv fn parse_env_text(text: str, source: str, filter_build_noise: bool) -> Vec<DevenvEnvVar> {
     let out = Vec.new<DevenvEnvVar>()
     for raw in text.lines() {
-        let line = raw.trim()
-        if line.len() == 0 || line.starts_with("#") || line.starts_with("export ") { continue }
+        let trimmed = raw.trim()
+        if trimmed.len() == 0 || trimmed.starts_with("#") { continue }
+        let line = if trimmed.starts_with("export ") { trimmed[7..].trim() } else { trimmed }
         let eq = line.len()
         for i in 0..line.len() {
             if line.byte(i) == 61u8 { eq = i; break }
         }
         if eq == line.len() || eq == 0 { continue }
         let name = line[..eq].trim()
-        if !is_env_var_name(name) || is_env_noise(name) { continue }
+        if !is_env_var_name(name) { continue }
+        if filter_build_noise {
+            if is_env_noise(name) { continue }
+        } else if name.starts_with("__") {
+            continue
+        }
         let value = strip_quotes(line[eq + 1..].clone())
         if value.len() == 0 { continue }
-        if value.contains("$") && value.contains("{") && value.len() <= 24 { continue }
+        if filter_build_noise && value.contains("$") && value.contains("{") && value.len() <= 24 { continue }
         push_env_unique(mut out, DevenvEnvVar {
             key: name.clone()
             value: truncate_env_value(value, 160u64)
-            source: "shell-env.sh"
+            source: source.clone()
         })
     }
     out
+}
+
+/// Parses key=value assignments from `.devenv/shell-env.sh`, skipping Nix build noise.
+pub fn parse_shell_env(text: str) -> Vec<DevenvEnvVar> {
+    parse_env_text(text, "shell-env.sh", true)
+}
+
+/// Parses exported session variables from a NixOS generation's `/etc/set-environment`.
+pub fn parse_set_environment(text: str) -> Vec<DevenvEnvVar> {
+    parse_env_text(text, "set-environment", false)
 }
 
 priv fn identifier_after(line: str, token: str) -> Option<str> {
@@ -921,4 +904,110 @@ pub fn has_env_key(env: [DevenvEnvVar], key: str) -> bool {
         if v.key == key { return true }
     }
     false
+}
+
+
+/// A package contributing commands to a NixOS system-path bin directory.
+@derive(Eq, Show)
+pub struct SystemPackage {
+    pub name: str
+    pub commands: u64
+    pub path: str
+}
+
+/// An enabled systemd unit discovered from `.wants` links in a NixOS generation.
+@derive(Eq, Show)
+pub struct SystemUnit {
+    pub name: str
+    pub kind: str
+    pub wanted_by: str
+}
+
+/// Read-only overview data extracted from one NixOS system generation store path.
+@derive(Eq, Show)
+pub struct SystemOverview {
+    pub store_path: str
+    pub nixos_version: str
+    pub system_arch: str
+    pub config_name: str
+    pub kernel_params: str
+    pub kernel_path: str
+    pub kernel_package: str
+    pub initrd_path: str
+    pub initrd_package: str
+    pub system_path: str
+    pub etc_path: str
+    pub systemd_path: str
+    pub firmware_path: str
+    pub init_path: str
+    pub command_count: u64
+    pub packages: Vec<SystemPackage>
+    pub units: Vec<SystemUnit>
+    pub env: Vec<DevenvEnvVar>
+    pub profile_dirs: Vec<DevenvProfileDir>
+}
+
+pub fn SystemOverview.new() -> SystemOverview {
+    SystemOverview {
+        store_path: ""
+        nixos_version: ""
+        system_arch: ""
+        config_name: ""
+        kernel_params: ""
+        kernel_path: ""
+        kernel_package: ""
+        initrd_path: ""
+        initrd_package: ""
+        system_path: ""
+        etc_path: ""
+        systemd_path: ""
+        firmware_path: ""
+        init_path: ""
+        command_count: 0u64
+        packages: Vec.new<SystemPackage>()
+        units: Vec.new<SystemUnit>()
+        env: Vec.new<DevenvEnvVar>()
+        profile_dirs: Vec.new<DevenvProfileDir>()
+    }
+}
+
+/// Extracts the systemd unit type suffix (`service`, `socket`, `timer`, ...).
+pub fn unit_kind(name: str) -> str {
+    for i in 0..name.len() {
+        let pos = name.len() - 1 - i
+        if name.byte(pos) == 46u8 {
+            if pos + 1 < name.len() { return name[pos + 1..].clone() }
+            break
+        }
+    }
+    "unit"
+}
+
+priv fn unit_kind_rank(kind: str) -> u64 {
+    if kind == "service" { 0u64 }
+    else if kind == "socket" { 1u64 }
+    else if kind == "timer" { 2u64 }
+    else if kind == "path" { 3u64 }
+    else if kind == "mount" { 4u64 }
+    else if kind == "automount" { 5u64 }
+    else if kind == "target" { 6u64 }
+    else { 7u64 }
+}
+
+pub fn sort_system_packages(mut packages: Vec<SystemPackage>) {
+    packages.sort_by { a, b =>
+        if a.commands != b.commands {
+            b.commands.cmp(a.commands)
+        } else {
+            a.name.cmp(b.name)
+        }
+    }
+}
+
+pub fn sort_system_units(mut units: Vec<SystemUnit>) {
+    units.sort_by { a, b =>
+        let ra = unit_kind_rank(a.kind)
+        let rb = unit_kind_rank(b.kind)
+        if ra != rb { ra.cmp(rb) } else { a.name.cmp(b.name) }
+    }
 }
