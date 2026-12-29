@@ -71,5 +71,30 @@ test "config path prefers NIXGEN_CONFIG then XDG then HOME" {
     assert config_path_from("", "", "") == .None
 }
 
+test "cleanup argv builders use direct commands without shell" {
+    let nums = Vec.new<u64>()
+    nums.push(3u64)
+    nums.push(5u64)
+    let argv = delete_generations_argv("/nix/var/nix/profiles/system", nums)
+    assert argv.len() == 6
+    assert argv[0] == "nix-env"
+    assert argv[1] == "--profile"
+    assert argv[2] == "/nix/var/nix/profiles/system"
+    assert argv[3] == "--delete-generations"
+    assert argv[4] == "3"
+    assert argv[5] == "5"
+    let empty = Vec.new<u64>()
+    assert delete_generations_argv("/nix/var/nix/profiles/system", empty).len() == 0
+    assert delete_generations_argv("", nums).len() == 0
+    let gc = collect_garbage_argv()
+    assert gc.len() == 1
+    assert gc[0] == "nix-collect-garbage"
+    let opt = optimise_store_argv()
+    assert opt.len() == 3
+    assert opt[0] == "nix"
+    assert opt[1] == "store"
+    assert opt[2] == "optimise"
+}
+
 
 

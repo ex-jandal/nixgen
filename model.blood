@@ -547,6 +547,76 @@ pub fn package_name(store_path: str) -> str {
     base
 }
 
+/// Derives the profile path used by `nix-env --profile` from a generation link.
+/// Embedded Home Manager generations and Devenv environments are never direct profile links.
+pub fn profile_path_for_generation(g: Generation) -> str {
+    if g.kind is .Devenv || g.origin.starts_with("embedded ") { return "" }
+    let slash: Option<u64> = .None
+    for i in 0..g.link_path.len() {
+        if g.link_path.byte(i) == 47u8 { slash = .Some(i) }
+    }
+    let .Some(pos) = slash else { return "" }
+    if pos == 0 { return "" }
+    let parent: view str = g.link_path[..pos]
+    if parent.len() == 0 { return "" }
+    let name = match g.kind {
+        .System => "system"
+        .Home => "home-manager"
+        .Devenv => "",
+    }
+    if name.len() == 0 { return "" }
+    std.path.join(parent, name)
+}
+
+/// Why a generation cannot be deleted, or an empty string when deletion may be offered.
+pub fn generation_delete_block_reason(g: Generation) -> str {
+    if g.kind is .Devenv {
+        return "Devenv environments are not profile generations"
+    }
+    if g.origin.starts_with("embedded ") {
+        return "Embedded Home Manager generation belongs to a System generation; delete the System generation instead"
+    }
+    if g.current {
+        return "Cannot delete the current generation"
+    }
+    if g.booted {
+        return "Cannot delete the booted generation"
+    }
+    if profile_path_for_generation(g).len() == 0 {
+        return "Cannot derive profile path for this generation"
+    }
+    ""
+}
+
+/// Formats argv for a human-readable command preview (never used to execute).
+pub fn format_argv(argv: [str]) -> str {
+    let out = ""
+    for i in 0..argv.len() {
+        if i > 0 { out.push(" ") }
+        let arg = argv[i]
+        if arg.contains(" ") || arg.contains("'") {
+            out.push("'")
+            for c in arg.chars() {
+                if c == 39u32 { out.push("'\\''") } else { std.text.push_scalar(mut out, c) }
+            }
+            out.push("'")
+        } else {
+            out.push(arg)
+        }
+    }
+    out
+}
+
+/// Formats generation numbers as a comma-separated list for confirmation previews.
+pub fn format_generation_numbers(nums: [u64]) -> str {
+    let out = ""
+    for i in 0..nums.len() {
+        if i > 0 { out.push(", ") }
+        out.push("${nums[i]}")
+    }
+    out
+}
+
 /// Old generations that are not protected as current or booted.
 pub fn reclaim_generations(gens: [Generation]) -> Vec<Generation> {
     let out = Vec.new<Generation>()

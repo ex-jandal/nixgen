@@ -58,6 +58,85 @@ pub fn diff_closures_argv(from_path: str, to_path: str) -> Vec<str> {
     argv
 }
 
+/// Exact argv for deleting named generations of a profile with `nix-env`.
+pub fn delete_generations_argv(profile_path: str, numbers: Vec<u64>) -> Vec<str> {
+    if profile_path.len() == 0 || numbers.len() == 0 { return Vec.new<str>() }
+    let argv = Vec.with_capacity<str>(4 + numbers.len())
+    argv.push("nix-env")
+    argv.push("--profile")
+    argv.push(profile_path.clone())
+    argv.push("--delete-generations")
+    for n in numbers {
+        argv.push("${n}")
+    }
+    argv
+}
+
+/// Exact argv for an unreachable-store garbage collection.
+pub fn collect_garbage_argv() -> Vec<str> {
+    let argv = Vec.with_capacity<str>(2)
+    argv.push("nix-collect-garbage")
+    argv
+}
+
+/// Exact argv for deduplicating the Nix store with hard links.
+pub fn optimise_store_argv() -> Vec<str> {
+    let argv = Vec.with_capacity<str>(3)
+    argv.push("nix")
+    argv.push("store")
+    argv.push("optimise")
+    argv
+}
+
+/// Runs a program directly by argv without a shell.
+priv fn run_direct_raw(argv: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { NixError } {
+    if argv.len() == 0 { fail NixError { message: "Cannot run an empty command" } }
+    let cmd = std.sys.command(argv[0].clone())
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i].clone())
+    }
+    try { std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { output } => {
+            let msg = cleanup_output_text(output)
+            if msg.len() > 0 {
+                fail NixError { message: msg }
+            } else {
+                fail NixError { message: "`${argv[0]}` failed without an error message" }
+            }
+        },
+        std.sys.IoError { .. } => {
+            fail NixError { message: "Cannot run `${argv[0]}` (is it installed and on PATH?)" }
+        },
+    }
+}
+
+/// Returns captured stdout and stderr from a process output.
+priv fn cleanup_output_text(output: std.sys.Output) -> str {
+    let stdout = output.stdout.trim().clone()
+    let stderr = output.stderr.trim().clone()
+    if stdout.len() == 0 { return stderr }
+    if stderr.len() == 0 { return stdout }
+    let out = ""
+    out.push(stdout)
+    out.push("\n")
+    out.push(stderr)
+    out
+}
+
+/// Runs each cleanup command directly in order; returns combined stdout/stderr.
+pub fn run_cleanup_commands(commands: Vec<Vec<str>>) -> str needs { std.sys.Process } fails { NixError } {
+    if commands.len() == 0 { fail NixError { message: "No cleanup command selected" } }
+    let out = ""
+    for cmd in commands {
+        let text = cleanup_output_text(run_direct_raw(cmd)?)
+        if text.len() > 0 {
+            if out.len() > 0 { out.push("\n") }
+            out.push(text)
+        }
+    }
+    out
+}
+
 /// Extracts `closureSize` for `store_path` from `nix path-info --json -r -s -S` output.
 /// Handles both the default full-path object map (JSON format 1) and the format 2
 /// `{ "info": { "<store-basename>": { "closureSize": ... } } }` wrapper.

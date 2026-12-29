@@ -802,8 +802,8 @@ test "help overlay opens with question mark and returns to previous view" {
         let _ = handle_key(mut st, big_g, 0)
         let app_bottom = tui.TestApp.new<Msg>(110, 28)
         app_bottom.draw { mut v => draw(mut st, mut v) }
-        assert app_bottom.contains("RECLAIM ESTIMATE")
-        assert app_bottom.contains("READ-ONLY GUARANTEE")
+        assert app_bottom.contains("RECLAIM & CLEANUP")
+        assert app_bottom.contains("SAFETY & PRIVILEGES")
         let esc = terminal.KEY_ESCAPE
         let _ = handle_key(mut st, esc, 0)
         assert st.view is .List
@@ -1322,5 +1322,224 @@ test "devenv overview renders apps, services, processes, env and roots" {
         let esc = terminal.KEY_ESCAPE
         let _ = handle_key(mut st, esc, 0)
         assert st.view is .List
+    }
+}
+
+test "delete generation requires exact DELETE and queues nix-env command" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, false))
+        st.system.push(sample_generation(.System, 602, false, false))
+        st.selected = 1
+        let d: u32 = 'd'
+        let _ = handle_key(mut st, d, 0)
+        assert st.view is .Confirm
+        assert st.mode is .Insert
+        assert st.prompt_kind is .Confirm
+        assert st.confirm.confirm_word == "DELETE"
+        assert st.confirm.commands.len() == 1
+        assert st.confirm.commands[0].len() == 5
+        assert st.confirm.commands[0][0] == "nix-env"
+        assert st.confirm.commands[0][1] == "--profile"
+        assert st.confirm.commands[0][2] == "/nix/var/nix/profiles/system"
+        assert st.confirm.commands[0][3] == "--delete-generations"
+        assert st.confirm.commands[0][4] == "602"
+        let app = tui.TestApp.new<Msg>(140, 40)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Delete generation")
+        assert app.contains("DELETE")
+        assert app.contains("exactly:")
+        assert app.contains("no sudo")
+        assert app.contains("nix-env --profile /nix/var/nix/profiles/system --delete-generations 602")
+        for c in "delete".chars() { let _ = handle_key(mut st, c, 0) }
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        assert st.view is .Confirm
+        assert st.confirm.error.len() > 0
+        assert take_cleanup_requests(mut st).len() == 0
+        let _ = handle_key(mut st, 21u32, 0)
+        for c in "DELETE".chars() { let _ = handle_key(mut st, c, 0) }
+        assert st.input == "DELETE"
+        let _ = handle_key(mut st, enter, 0)
+        assert st.view is .Cleanup
+        assert st.cleanup.loading
+        assert st.cleanup.reload_after
+        let reqs = take_cleanup_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].commands.len() == 1
+        assert reqs[0].commands[0][4] == "602"
+        let id = reqs[0].id
+        let _ = update(mut st, Msg.CleanupFailed { id, message: "Permission denied" })
+        assert !st.cleanup.loading
+        assert st.cleanup.error == "Permission denied"
+        let app2 = tui.TestApp.new<Msg>(140, 40)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("Cleanup result")
+        assert app2.contains("Permission denied")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+        assert st.cleanup.title == ""
+    }
+}
+
+test "delete guarded for current, booted, embedded Home, and Devenv" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let d: u32 = 'd'
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, false))
+        let _ = handle_key(mut st, d, 0)
+        assert st.view is .List
+        assert st.status.contains("current")
+        st.system[0].current = false
+        st.system[0].booted = true
+        st.status = ""
+        let _ = handle_key(mut st, d, 0)
+        assert st.view is .List
+        assert st.status.contains("booted")
+        let st2 = State.new()
+        st2.tab = .Home
+        st2.home.push(nixgen.model.Generation {
+            kind: .Home
+            number: 606
+            link_path: "/nix/var/nix/profiles/system-606-link"
+            store_path: "/nix/store/hm-generation"
+            date: "2026-12-29 12:10"
+            origin: "embedded abu_jandal"
+        })
+        let _ = handle_key(mut st2, d, 0)
+        assert st2.view is .List
+        assert st2.status.contains("Embedded Home Manager")
+        let st3 = State.new()
+        st3.tab = .Devenv
+        st3.devenv.push(sample_generation(.Devenv, 1, false, false))
+        let _ = handle_key(mut st3, d, 0)
+        assert st3.view is .List
+        assert st3.status.contains("Devenv environments")
+        let st4 = State.new()
+        st4.tab = .Home
+        st4.home.push(nixgen.model.Generation {
+            kind: .Home
+            number: 4
+            link_path: "/home/u/.local/state/nix/profiles/home-manager-4-link"
+            store_path: "/nix/store/old-hm"
+            date: "2026-12-29 12:10"
+        })
+        let _ = handle_key(mut st4, d, 0)
+        assert st4.view is .Confirm
+        assert st4.confirm.commands[0][2] == "/home/u/.local/state/nix/profiles/home-manager"
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st4, esc, 0)
+        assert st4.view is .List
+        assert st4.confirm.title == ""
+    }
+}
+
+test "reclaim cleanup actions build safe confirmations for delete all, GC, and optimise" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, false))
+        st.system.push(sample_generation(.System, 602, false, true))
+        st.system.push(sample_generation(.System, 601, false, false))
+        st.system.push(sample_generation(.System, 600, false, false))
+        st.home.push(nixgen.model.Generation {
+            kind: .Home
+            number: 4
+            link_path: "/home/u/.local/state/nix/profiles/home-manager-4-link"
+            store_path: "/nix/store/old-hm"
+            date: "2026-12-29 12:10"
+        })
+        st.home.push(nixgen.model.Generation {
+            kind: .Home
+            number: 601
+            link_path: "/nix/var/nix/profiles/system-601-link"
+            store_path: "/nix/store/embedded-hm"
+            date: "2026-12-29 12:10"
+            origin: "embedded u"
+        })
+        let e: u32 = 'e'
+        let _ = handle_key(mut st, e, 0)
+        assert st.view is .Reclaim
+        let big_d: u32 = 'D'
+        let _ = handle_key(mut st, big_d, 0)
+        assert st.view is .Confirm
+        assert st.confirm.confirm_word == "DELETE ALL"
+        assert st.confirm.commands.len() == 2
+        assert st.confirm.commands[0][2] == "/nix/var/nix/profiles/system"
+        assert st.confirm.commands[0].len() == 6
+        assert st.confirm.commands[0][4] == "601"
+        assert st.confirm.commands[0][5] == "600"
+        assert st.confirm.commands[1][2] == "/home/u/.local/state/nix/profiles/home-manager"
+        assert st.confirm.commands[1].len() == 5
+        assert st.confirm.commands[1][4] == "4"
+        let mut_has_embedded = false
+        for line in st.confirm.detail_lines {
+            if line.contains("Embedded Home Manager") { mut_has_embedded = true }
+        }
+        assert mut_has_embedded
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .Reclaim
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .Confirm
+        assert st.confirm.confirm_word == "GC"
+        assert st.confirm.commands.len() == 1
+        assert st.confirm.commands[0].len() == 1
+        assert st.confirm.commands[0][0] == "nix-collect-garbage"
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .Reclaim
+        let p: u32 = 'p'
+        let _ = handle_key(mut st, p, 0)
+        assert st.view is .Confirm
+        assert st.confirm.confirm_word == "OPTIMISE"
+        assert st.confirm.commands.len() == 1
+        assert st.confirm.commands[0][0] == "nix"
+        assert st.confirm.commands[0][1] == "store"
+        assert st.confirm.commands[0][2] == "optimise"
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .Reclaim
+        let d: u32 = 'd'
+        let _ = handle_key(mut st, d, 0)
+        assert st.view is .Confirm
+        assert st.confirm.title == "Delete generation"
+        assert st.confirm.back is .Reclaim
+        assert st.confirm.commands[0][4] == "601"
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .Reclaim
+    }
+}
+
+test "collect garbage confirmation queues command and shows output" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        let e: u32 = 'e'
+        let _ = handle_key(mut st, e, 0)
+        let c: u32 = 'c'
+        let _ = handle_key(mut st, c, 0)
+        assert st.view is .Confirm
+        assert st.confirm.title == "Collect garbage"
+        for ch in "GC".chars() { let _ = handle_key(mut st, ch, 0) }
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        assert st.view is .Cleanup
+        let reqs = take_cleanup_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].commands[0][0] == "nix-collect-garbage"
+        let id = reqs[0].id
+        let text = "deleting '/nix/store/old'\n1337 bytes freed"
+        let _ = update(mut st, Msg.CleanupLoaded { id, text })
+        assert !st.cleanup.loading
+        assert st.cleanup.error == ""
+        assert st.cleanup.lines.len() == 2
+        let app = tui.TestApp.new<Msg>(140, 40)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Cleanup result")
+        assert app.contains("deleting '/nix/store/old'")
+        assert app.contains("1337 bytes freed")
+        assert app.contains("done")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .Reclaim
     }
 }

@@ -9,6 +9,8 @@ pub enum Msg {
     CompareFailed { id: u64, message: str }
     WhyLoaded { id: u64, text: str }
     WhyFailed { id: u64, message: str }
+    CleanupLoaded { id: u64, text: str }
+    CleanupFailed { id: u64, message: str }
 }
 
 @derive(Copy, Eq, Show)
@@ -23,6 +25,8 @@ pub enum View {
     SystemInfo
     HomeInfo
     UnitDetail
+    Confirm
+    Cleanup
 }
 
 @derive(Copy, Eq, Show)
@@ -149,6 +153,65 @@ pub fn UnitDetailView.new() -> UnitDetailView {
 }
 
 @derive(Eq, Show)
+pub struct CleanupRequest {
+    pub id: u64
+    pub commands: Vec<Vec<str>>
+    pub label: str
+}
+
+@derive(Eq, Show)
+pub struct ConfirmView {
+    pub title: str
+    pub detail_lines: Vec<str>
+    pub confirm_word: str
+    pub commands: Vec<Vec<str>>
+    pub back: View
+    pub reload_after: bool
+    pub target_label: str
+    pub error: str
+}
+
+pub fn ConfirmView.new() -> ConfirmView {
+    ConfirmView {
+        title: ""
+        detail_lines: Vec.new<str>()
+        confirm_word: ""
+        commands: Vec.new<Vec<str>>()
+        back: .List
+        reload_after: false
+        target_label: ""
+        error: ""
+    }
+}
+
+@derive(Eq, Show)
+pub struct CleanupView {
+    pub id: u64
+    pub title: str
+    pub target_label: str
+    pub back: View
+    pub loading: bool
+    pub error: str
+    pub lines: Vec<str>
+    pub scroll: u64
+    pub reload_after: bool
+}
+
+pub fn CleanupView.new() -> CleanupView {
+    CleanupView {
+        id: 0u64
+        title: ""
+        target_label: ""
+        back: .List
+        loading: true
+        error: ""
+        lines: Vec.new<str>()
+        scroll: 0u64
+        reload_after: false
+    }
+}
+
+@derive(Eq, Show)
 pub struct WhyRequest {
     pub id: u64
     pub root_path: str
@@ -235,6 +298,7 @@ pub enum Mode {
 @derive(Copy, Eq, Show)
 pub enum PromptKind {
     None
+    Confirm
     Why
     Search
     OverviewSearch
@@ -252,6 +316,10 @@ pub struct State {
     pub pending_g: bool
     pub mode: Mode
     pub prompt_kind: PromptKind
+    pub confirm: ConfirmView
+    pub cleanup: CleanupView
+    pub cleanup_seq: u64
+    pub cleanup_outbox: Vec<CleanupRequest>
     pub status: str
     pub system_error: str
     pub home_error: str
@@ -330,6 +398,10 @@ pub fn State.new() -> State {
         why: WhyView.new()
         why_seq: 0u64
         why_outbox: Vec.new<WhyRequest>()
+        confirm: ConfirmView.new()
+        cleanup: CleanupView.new()
+        cleanup_seq: 0u64
+        cleanup_outbox: Vec.new<CleanupRequest>()
         clipboard: .None
         help_back: .List
         help_scroll: 0u64
@@ -391,6 +463,11 @@ pub fn take_why_requests(mut s: State) -> Vec<WhyRequest> {
     std.mem.take(mut s.why_outbox)
 }
 
+/// Takes queued cleanup command groups for the background cleanup worker.
+pub fn take_cleanup_requests(mut s: State) -> Vec<CleanupRequest> {
+    std.mem.take(mut s.cleanup_outbox)
+}
+
 priv fn load_roots() -> (Vec<nixgen.model.GcRoot>, str) needs { nixgen.nix.NixBackend } {
     try {
         let roots = nixgen.nix.NixBackend.gc_roots()?
@@ -429,6 +506,19 @@ priv fn start_prompt(mut s: State, root_path: str, label: str) {
     s.mode = .Insert
     s.pending_g = false
     s.status = ""
+}
+
+priv fn delete_selected_generation_confirm(mut s: State) {
+    if s.tab is .Devenv {
+        s.status = "Devenv environments are not profile generations"
+        return
+    }
+    if active_len(s) == 0 {
+        s.status = "No generation selected"
+        return
+    }
+    let g = active_generation(s, s.selected)
+    open_delete_generation_confirm(mut s, g)
 }
 
 priv fn prompt_selected_generation(mut s: State) {
@@ -508,13 +598,20 @@ priv fn open_overview_search(mut s: State) {
 priv fn cancel_prompt(mut s: State) {
     let was_search = s.prompt_kind is .Search
     let was_overview = s.prompt_kind is .OverviewSearch
+    let was_confirm = s.prompt_kind is .Confirm
+    if was_confirm {
+        let back = s.confirm.back
+        s.view = back
+    }
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
     s.prompt_root = ""
     s.prompt_label = ""
     s.status = ""
-    if was_overview {
+    if was_confirm {
+        s.confirm = ConfirmView.new()
+    } else if was_overview {
         let prev = s.info_search_prev.clone()
         set_overview_search(mut s, prev, true)
         s.info_search_prev = ""
@@ -525,6 +622,10 @@ priv fn cancel_prompt(mut s: State) {
 }
 
 priv fn sync_prompt_edit(mut s: State) {
+    if s.prompt_kind is .Confirm {
+        s.confirm.error = ""
+        return
+    }
     if s.prompt_kind is .OverviewSearch {
         let q = s.input.trim().clone()
         set_overview_search(mut s, q, true)
@@ -640,6 +741,255 @@ priv fn retry_why(mut s: State) {
     })
 }
 
+priv fn open_cleanup_confirm(
+    mut s: State
+    title: str
+    confirm_word: str
+    commands: Vec<Vec<str>>
+    detail_lines: Vec<str>
+    back: View
+    reload_after: bool
+    target_label: str,
+) {
+    s.confirm = ConfirmView {
+        title: title.clone()
+        detail_lines: detail_lines.clone()
+        confirm_word: confirm_word.clone()
+        commands: commands.clone()
+        back
+        reload_after
+        target_label: target_label.clone()
+        error: ""
+    }
+    s.view = .Confirm
+    s.mode = .Insert
+    s.prompt_kind = .Confirm
+    s.input = ""
+    s.prompt_root = ""
+    s.prompt_label = "Confirm"
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn open_delete_generation_confirm(mut s: State, g: nixgen.model.Generation) {
+    let reason = nixgen.model.generation_delete_block_reason(g)
+    if reason.len() > 0 {
+        s.status = reason
+        return
+    }
+    let profile = nixgen.model.profile_path_for_generation(g)
+    let nums = Vec.new<u64>()
+    nums.push(g.number)
+    let cmd = nixgen.nix.delete_generations_argv(profile, nums)
+    let commands = Vec.new<Vec<str>>()
+    commands.push(cmd)
+    let detail = Vec.new<str>()
+    detail.push("Target: ${g.kind.label()} #${g.number} (${g.date})")
+    detail.push("Profile: ${profile}")
+    detail.push("Link: ${g.link_path}")
+    detail.push("Store: ${g.store_path}")
+    detail.push("Command: ${nixgen.model.format_argv(commands[0])}")
+    detail.push("Runs as current user; no sudo is used.")
+    detail.push("This removes the generation link and makes rollback to it impossible.")
+    detail.push("Store paths stay in /nix/store until garbage collection removes them.")
+    let back = s.view
+    let target_label = "${g.kind.label()} #${g.number}"
+    open_cleanup_confirm(
+        mut s
+        "Delete generation"
+        "DELETE"
+        commands
+        detail
+        back
+        true
+        target_label,
+    )
+}
+
+priv fn deletable_generations(gens: [nixgen.model.Generation]) -> Vec<nixgen.model.Generation> {
+    let out = Vec.new<nixgen.model.Generation>()
+    for g in gens {
+        if nixgen.model.generation_delete_block_reason(g).len() == 0 {
+            out.push(g.clone())
+        }
+    }
+    out
+}
+
+priv fn delete_all_old_commands(mut s: State) -> (Vec<Vec<str>>, Vec<str>, u64, u64) {
+    let sys_gens = deletable_generations(s.system.view_of())
+    let home_gens = deletable_generations(s.home.view_of())
+    let commands = Vec.new<Vec<str>>()
+    let detail = Vec.new<str>()
+    detail.push("Delete every generation except current and booted.")
+    detail.push("Embedded Home Manager generations are removed by deleting their System generation.")
+    if sys_gens.len() > 0 {
+        let profile = nixgen.model.profile_path_for_generation(sys_gens[0])
+        let nums = Vec.new<u64>()
+        for g in sys_gens { nums.push(g.number) }
+        let cmd = nixgen.nix.delete_generations_argv(profile, nums)
+        detail.push("System profile: ${profile}")
+        detail.push("Generations: ${nixgen.model.format_generation_numbers(nums)}")
+        detail.push("Command: ${nixgen.model.format_argv(cmd)}")
+        commands.push(cmd)
+    }
+    if home_gens.len() > 0 {
+        let profile = nixgen.model.profile_path_for_generation(home_gens[0])
+        let nums = Vec.new<u64>()
+        for g in home_gens { nums.push(g.number) }
+        let cmd = nixgen.nix.delete_generations_argv(profile, nums)
+        detail.push("Home profile: ${profile}")
+        detail.push("Generations: ${nixgen.model.format_generation_numbers(nums)}")
+        detail.push("Command: ${nixgen.model.format_argv(cmd)}")
+        commands.push(cmd)
+    }
+    if commands.len() == 0 {
+        return (commands, detail, 0u64, 0u64)
+    }
+    detail.push("Runs as current user; no sudo is used.")
+    detail.push("Current and booted generations are never deleted.")
+    detail.push("Store paths stay in /nix/store until garbage collection removes them.")
+    let count = 0u64
+    count = count + sys_gens.len()
+    count = count + home_gens.len()
+    (commands, detail, sys_gens.len(), home_gens.len())
+}
+
+priv fn open_delete_all_old_confirm(mut s: State) {
+    let (commands, detail, sys_count, home_count) = delete_all_old_commands(mut s)
+    if commands.len() == 0 {
+        s.status = "No old generations to delete"
+        return
+    }
+    let target_label = "${sys_count} System + ${home_count} Home old generations"
+    open_cleanup_confirm(
+        mut s
+        "Delete all old generations"
+        "DELETE ALL"
+        commands
+        detail
+        .Reclaim
+        true
+        target_label,
+    )
+}
+
+priv fn open_collect_garbage_confirm(mut s: State) {
+    let commands = Vec.new<Vec<str>>()
+    commands.push(nixgen.nix.collect_garbage_argv())
+    let detail = Vec.new<str>()
+    detail.push("Command: ${nixgen.model.format_argv(commands[0])}")
+    detail.push("Direct argv, no shell.")
+    detail.push("Deletes store paths unreachable from any GC root, including old packages and build inputs.")
+    detail.push("This does not delete profile generations by itself; delete generations first to free more.")
+    detail.push("Runs as current user; no sudo is used. NixOS GC often requires root.")
+    open_cleanup_confirm(mut s, "Collect garbage", "GC", commands, detail, .Reclaim, false, "Nix store garbage collection")
+}
+
+priv fn open_optimise_confirm(mut s: State) {
+    let commands = Vec.new<Vec<str>>()
+    commands.push(nixgen.nix.optimise_store_argv())
+    let detail = Vec.new<str>()
+    detail.push("Command: ${nixgen.model.format_argv(commands[0])}")
+    detail.push("Direct argv, no shell.")
+    detail.push("Deduplicates identical files in /nix/store with hard links.")
+    detail.push("Does not delete packages, generations, or GC roots.")
+    detail.push("Writes to the Nix store; often requires root. Runs as current user; no sudo.")
+    open_cleanup_confirm(mut s, "Optimise Nix store (packages cleaner)", "OPTIMISE", commands, detail, .Reclaim, false, "Nix store optimisation")
+}
+
+priv fn submit_confirm(mut s: State) {
+    let word = s.input.trim().clone()
+    if word != s.confirm.confirm_word {
+        s.confirm.error = "Type ${s.confirm.confirm_word} exactly to run this action, or Esc to cancel."
+        return
+    }
+    let commands = s.confirm.commands.clone()
+    if commands.len() == 0 {
+        s.confirm.error = "No command was prepared."
+        return
+    }
+    let id = s.cleanup_seq + 1
+    s.cleanup_seq = id
+    let title = s.confirm.title.clone()
+    let label = s.confirm.title.clone()
+    let target = s.confirm.target_label.clone()
+    let back = s.confirm.back
+    let reload_after = s.confirm.reload_after
+    s.cleanup = CleanupView {
+        id
+        title
+        target_label: target
+        back
+        loading: true
+        error: ""
+        lines: Vec.new<str>()
+        scroll: 0u64
+        reload_after
+    }
+    s.cleanup_outbox.push(CleanupRequest { id, commands, label })
+    s.confirm = ConfirmView.new()
+    s.prompt_kind = .None
+    s.mode = .Normal
+    s.input = ""
+    s.view = .Cleanup
+    s.status = ""
+}
+
+priv fn handle_cleanup_key(mut s: State, code: u32) -> tui.Action {
+    if s.pending_g && code != K_G { s.pending_g = false }
+    if code == terminal.KEY_ESCAPE || code == K_H || code == terminal.KEY_LEFT {
+        let back = s.cleanup.back
+        s.view = back
+        s.cleanup = CleanupView.new()
+        s.mode = .Normal
+        s.pending_g = false
+        s.status = ""
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        scroll_cleanup_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        scroll_cleanup_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.cleanup.scroll = 0
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = s.cleanup.lines.len()
+        let vh = if s.rows > 8 { s.rows - 8 } else { 1 }
+        s.cleanup.scroll = if n <= vh { 0u64 } else { n - vh }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.cleanup.scroll = 0
+        return .Redraw
+    }
+    .None
+}
+
+priv fn scroll_cleanup_down(mut s: State, amount: u64) {
+    let vh = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let n = s.cleanup.lines.len()
+    if n == 0 { return }
+    let max = if n <= vh { 0u64 } else { n - vh }
+    let next = if amount > max { max } else { s.cleanup.scroll + amount }
+    s.cleanup.scroll = next
+}
+
+priv fn scroll_cleanup_up(mut s: State, amount: u64) {
+    if s.cleanup.scroll <= amount { s.cleanup.scroll = 0 } else { s.cleanup.scroll = s.cleanup.scroll - amount }
+}
+
 priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     if code == terminal.KEY_ESCAPE || code == 3u32 {
@@ -647,7 +997,9 @@ priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         return .Redraw
     }
     if code == terminal.KEY_ENTER {
-        if s.prompt_kind is .Search || s.prompt_kind is .OverviewSearch {
+        if s.prompt_kind is .Confirm {
+            submit_confirm(mut s)
+        } else if s.prompt_kind is .Search || s.prompt_kind is .OverviewSearch {
             submit_search(mut s)
         } else {
             submit_prompt(mut s)
@@ -1069,6 +1421,8 @@ const K_H: u32 = 'h'
 const K_L: u32 = 'l'
 const K_G: u32 = 'g'
 const K_SHIFT_G: u32 = 'G'
+const K_SHIFT_D: u32 = 'D'
+const K_P: u32 = 'p'
 const K_Q: u32 = 'q'
 const K_R: u32 = 'r'
 const K_D: u32 = 'd'
@@ -1237,12 +1591,23 @@ pub struct ReclaimItem {
     pub generation: nixgen.model.Generation
 }
 
+priv fn standalone_home_gens(s: State) -> Vec<nixgen.model.Generation> {
+    let out = Vec.new<nixgen.model.Generation>()
+    for g in s.home {
+        if !g.origin.starts_with("embedded ") {
+            out.push(g.clone())
+        }
+    }
+    out
+}
+
 priv fn reclaim_items(s: State) -> Vec<ReclaimItem> {
     let out = Vec.new<ReclaimItem>()
     for g in nixgen.model.reclaim_generations(s.system.view_of()) {
         out.push(ReclaimItem { kind: .System, generation: g.clone() })
     }
-    for g in nixgen.model.reclaim_generations(s.home.view_of()) {
+    let home_gens = standalone_home_gens(s)
+    for g in nixgen.model.reclaim_generations(home_gens.view_of()) {
         out.push(ReclaimItem { kind: .Home, generation: g.clone() })
     }
     out
@@ -1312,6 +1677,28 @@ priv fn handle_reclaim_key(mut s: State, code: u32) -> tui.Action needs { nixgen
     }
     if code == K_R {
         reload(mut s)
+        return .Redraw
+    }
+    if code == K_D {
+        let items = reclaim_items(s)
+        if items.len() == 0 {
+            s.status = "No old generations to delete"
+            return .Redraw
+        }
+        if s.reclaim_selected >= items.len() { s.reclaim_selected = items.len() - 1 }
+        open_delete_generation_confirm(mut s, items[s.reclaim_selected].generation)
+        return .Redraw
+    }
+    if code == K_SHIFT_D {
+        open_delete_all_old_confirm(mut s)
+        return .Redraw
+    }
+    if code == K_C {
+        open_collect_garbage_confirm(mut s)
+        return .Redraw
+    }
+    if code == K_P {
+        open_optimise_confirm(mut s)
         return .Redraw
     }
     .None
@@ -1478,7 +1865,8 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  o                    open overview for selected generation (System, Home, or Devenv)")
     lines.push("  w                    why-depends prompt for selected generation")
     lines.push("  R                    read-only GC roots view")
-    lines.push("  e                    read-only reclaim estimate for old generations")
+    lines.push("  e                    reclaim estimate & safe cleanup actions")
+    lines.push("  d                    delete selected generation (requires typing DELETE)")
     lines.push("  y                    yank selected path (Devenv project path on Devenv tab)")
     lines.push("  r                    reload config, generations, and sizes")
     lines.push("  ?                    toggle this help")
@@ -1543,15 +1931,23 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  r                    retry why-depends")
     lines.push("  Esc / c              return to previous view")
     lines.push("")
-    lines.push("RECLAIM ESTIMATE")
+    lines.push("RECLAIM & CLEANUP")
     lines.push("  j / k, Ctrl-D/U      move old-generation selection")
     lines.push("  y                    yank selected old generation store path")
+    lines.push("  d                    delete selected old generation (type DELETE)")
+    lines.push("  D                    delete all old generations (type DELETE ALL)")
+    lines.push("  c                    collect garbage (type GC)")
+    lines.push("  p                    optimise store / packages cleaner (type OPTIMISE)")
     lines.push("  r                    reload generations")
     lines.push("  Esc / e / h / Left   return to generation list")
     lines.push("")
-    lines.push("READ-ONLY GUARANTEE")
-    lines.push("  nixgen never deletes generations, runs GC, switches profiles, or uses sudo.")
-    lines.push("  Reclaim estimate is informational only; shared closures may reduce real savings.")
+    lines.push("SAFETY & PRIVILEGES")
+    lines.push("  Normal browsing, comparisons, roots, and overviews remain read-only.")
+    lines.push("  Destructive actions require typing the exact confirmation word in a full-screen preview.")
+    lines.push("  Current and booted generations and embedded Home rows cannot be deleted directly.")
+    lines.push("  Commands run as current user via direct argv (no shell, no sudo).")
+    lines.push("  System profile deletion, GC, and store optimisation usually require root.")
+    lines.push("  Reclaim estimate is an upper bound; shared closures may reduce real savings.")
     lines
 }
 
@@ -2567,6 +2963,9 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     if s.view is .Reclaim {
         return handle_reclaim_key(mut s, code)
     }
+    if s.view is .Cleanup {
+        return handle_cleanup_key(mut s, code)
+    }
     if s.view is .Help {
         return handle_help_key(mut s, code)
     }
@@ -2684,6 +3083,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
         prompt_selected_generation(mut s)
         return .Redraw
     }
+    if code == K_D {
+        delete_selected_generation_confirm(mut s)
+        return .Redraw
+    }
     .None
 }
 
@@ -2740,6 +3143,30 @@ pub fn update(mut s: State, move msg: Msg) -> tui.Action needs { nixgen.nix.NixB
                 s.why.loading = false
                 s.why.error = message
                 s.why.lines.clear()
+            }
+            .Redraw
+        },
+        .CleanupLoaded { id, text } => {
+            if id == s.cleanup.id {
+                s.cleanup.loading = false
+                s.cleanup.error = ""
+                let lines = Vec.new<str>()
+                for line in text.lines() {
+                    lines.push(line.clone())
+                }
+                if lines.len() == 0 { lines.push("Command completed successfully.") }
+                s.cleanup.lines = lines
+                if s.cleanup.reload_after {
+                    reload(mut s)
+                }
+            }
+            .Redraw
+        },
+        .CleanupFailed { id, message } => {
+            if id == s.cleanup.id {
+                s.cleanup.loading = false
+                s.cleanup.error = message
+                s.cleanup.lines = Vec.new<str>()
             }
             .Redraw
         },
@@ -2802,6 +3229,28 @@ pub fn compare_worker(
             Msg.CompareLoaded { id: req.id, text }
         } catch {
             nixgen.nix.NixError { message } => Msg.CompareFailed { id: req.id, message },
+        }
+        if !send_msg(out, waker, move msg) { break }
+    }
+}
+
+/// Background worker: runs cleanup commands off the UI thread and wakes the UI.
+pub fn cleanup_worker(
+    req_ch: std.sync.Channel<CleanupRequest>,
+    out: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+) needs { std.sys.Process, terminal.TermWakeSys } {
+    loop {
+        let req = try { std.sync.Channel.recv(req_ch)? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        let id = req.id
+        let commands = req.commands.clone()
+        let msg: Msg = try {
+            let text = nixgen.nix.run_cleanup_commands(commands)?
+            Msg.CleanupLoaded { id, text }
+        } catch {
+            nixgen.nix.NixError { message } => Msg.CleanupFailed { id, message },
         }
         if !send_msg(out, waker, move msg) { break }
     }
@@ -3518,6 +3967,152 @@ priv fn draw_unit_detail(mut s: State, mut v: tui.View<Msg>) {
     }
 }
 
+priv fn draw_confirm(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let panel_h = if s.rows > 10 { s.rows - 4 } else { 1 }
+    let lines = s.confirm.detail_lines
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "dangerous action · type exact word · Esc cancel")
+        v.col_keyed("confirm-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("confirm-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Danger: ", foreground: th.danger.foreground, bold: true)
+                v.text(s.confirm.title, foreground: th.warn.foreground, attributes: th.warn.attributes, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text("│ ", foreground: th.faint.foreground)
+                v.text(s.confirm.target_label, foreground: th.accent.foreground, bold: true)
+            }
+            v.row_keyed("confirm-error", width: .Fill, height: .fixed(1)) { v =>
+                if s.confirm.error.len() > 0 {
+                    v.text(" ${s.confirm.error}", foreground: th.danger.foreground, wrap: true)
+                } else {
+                    v.text(" ", foreground: th.base)
+                }
+            }
+            if lines.len() <= panel_h {
+                for i in 0..lines.len() {
+                    let line = lines[i]
+                    v.row_keyed("confirm-line-${i}", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                        v.text(line, width: .Fill, foreground: th.quiet.foreground)
+                    }
+                }
+            } else {
+                let start = if s.confirm.error.len() > 0 { 1 } else { 0 }
+                let max = panel_h - start - 2
+                for i in 0..max {
+                    let idx = start + i
+                    if idx < lines.len() {
+                        let line = lines[idx]
+                        v.row_keyed("confirm-line-${idx}", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                            v.text(line, width: .Fill, foreground: th.quiet.foreground)
+                        }
+                    }
+                }
+            }
+            v.row_keyed("confirm-command", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Run as current user; no sudo is used.", foreground: th.faint.foreground, dim: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text("│ Review target and command before confirming.", foreground: th.faint.foreground, dim: true)
+            }
+            v.row_keyed("confirm-prompt", width: .Fill, height: .fixed(1), gap: 1, background: th.overlay, padding: .x(1)) { v =>
+                v.text(" Type ", foreground: th.warn.foreground, bold: true)
+                v.text(s.confirm.confirm_word, foreground: th.text.foreground, bold: true)
+                v.text(" exactly: ", foreground: th.text.foreground)
+                v.text(s.input, foreground: th.text.foreground)
+                v.text("▏", foreground: th.accent.foreground)
+                v.spacer(.Fill, .fixed(1))
+                v.text("Enter run · Esc cancel", foreground: th.faint.foreground, dim: true)
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" CONFIRM ", tui.Style { foreground: th.base, background: th.warn.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.confirm.title} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" Explicit confirmation required.", foreground: th.danger.foreground, bold: true)
+            v.text("Nothing runs until you type the exact word.", foreground: th.quiet.foreground)
+            v.spacer(.Fill, .fixed(1))
+        }
+    }
+}
+
+priv fn draw_cleanup(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let list_h = if s.rows > 8 { s.rows - 8 } else { 1 }
+    let n = s.cleanup.lines.len()
+    if n == 0 {
+        s.cleanup.scroll = 0u64
+    } else {
+        if n > list_h && s.cleanup.scroll > n - list_h { s.cleanup.scroll = n - list_h }
+    }
+    let pos = if n == 0 {
+        "0/0"
+    } else {
+        let top = if s.cleanup.scroll >= n { n - 1 } else { s.cleanup.scroll }
+        "${top + 1}/${n}"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "dangerous action · Esc back · j/k scroll")
+        v.col_keyed("cleanup-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("cleanup-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Cleanup result", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(s.cleanup.title, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                v.text(s.cleanup.target_label, foreground: th.text.foreground, bold: true)
+            }
+            v.row_keyed("cleanup-state", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                let state = if s.cleanup.error.len() > 0 { "failed" } else if s.cleanup.loading { "running" } else if n == 0 { "done" } else { "done" }
+                v.text("STATUS", foreground: th.faint.foreground, bold: true)
+                if s.cleanup.error.len() > 0 {
+                    v.text(state, foreground: th.danger.foreground, bold: true)
+                } else if s.cleanup.loading {
+                    v.text("running", foreground: th.warn.foreground, bold: true)
+                } else {
+                    v.text(state, foreground: th.ok.foreground, bold: true)
+                }
+                v.text("│", foreground: th.faint.foreground)
+                v.text("${n} lines", foreground: th.text.foreground)
+                v.text("│", foreground: th.faint.foreground)
+                v.text("${pos}", foreground: th.text.foreground)
+                v.spacer(.Fill, .fixed(1))
+            }
+            if s.cleanup.error.len() > 0 {
+                v.row_keyed("cleanup-error", width: .Fill, height: .fixed(2), gap: 1, background: th.raised) { v =>
+                    v.text(s.cleanup.error, foreground: th.danger.foreground, width: .Fill, wrap: true)
+                }
+            } else if s.cleanup.loading {
+                v.row_keyed("cleanup-loading", width: .Fill, height: .fixed(2), gap: 1) { v =>
+                    v.text(" Running cleanup command(s)… output appears when finished.", foreground: th.warn.foreground)
+                }
+            } else if n == 0 {
+                v.row_keyed("cleanup-empty", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                    v.text(" Completed successfully.", foreground: th.ok.foreground)
+                }
+            } else {
+                v.divider(foreground: th.border, border: .Single)
+                v.scroll("cleanup-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.cleanup.scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..n {
+                        let line = s.cleanup.lines[i]
+                        v.row_keyed("cleanup-line-${i}", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                            v.text(line, width: .Fill, foreground: th.text.foreground)
+                        }
+                    }
+                }
+            }
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" CLEANUP ", tui.Style { foreground: th.base, background: th.warn.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.cleanup.title} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.cleanup.target_label} ", foreground: th.text.foreground)
+            v.spacer(.Fill, .fixed(1))
+            v.text("${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
 priv fn draw_help(mut s: State, mut v: tui.View<Msg>) {
     let th = v.theme()
     let lines = help_lines()
@@ -3582,7 +4177,8 @@ priv fn draw_reclaim(mut s: State, mut v: tui.View<Msg>) {
         if s.reclaim_scroll > max_scroll { s.reclaim_scroll = max_scroll }
     }
     let sys_sum = nixgen.model.reclaim_summary(s.system.view_of())
-    let home_sum = nixgen.model.reclaim_summary(s.home.view_of())
+    let home_gens = standalone_home_gens(s)
+    let home_sum = nixgen.model.reclaim_summary(home_gens.view_of())
     let count = sys_sum.count + home_sum.count
     let bytes = sys_sum.bytes + home_sum.bytes
     let pending = sys_sum.pending + home_sum.pending
@@ -3600,11 +4196,11 @@ priv fn draw_reclaim(mut s: State, mut v: tui.View<Msg>) {
         "${top + 1}/${n}"
     }
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
-        draw_titlebar(mut v, th, "read-only · Esc/e back · j/k move · y yank")
+        draw_titlebar(mut v, th, "cleanup · Esc/e back · j/k · y yank · d/D delete · c GC · p optimise")
         v.col_keyed("reclaim-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
             v.row_keyed("reclaim-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
                 v.text("Reclaim estimate", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
-                v.text("read-only", foreground: th.quiet.foreground)
+                v.text("estimate & cleanup", foreground: th.quiet.foreground)
                 v.spacer(.Fill, .fixed(1))
             }
             v.row_keyed("reclaim-summary", width: .Fill, height: .fixed(1), gap: 1) { v =>
@@ -3808,6 +4404,14 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
     }
     if s.view is .UnitDetail {
         draw_unit_detail(mut s, mut v)
+        return
+    }
+    if s.view is .Confirm {
+        draw_confirm(mut s, mut v)
+        return
+    }
+    if s.view is .Cleanup {
+        draw_cleanup(mut s, mut v)
         return
     }
     let th = v.theme()

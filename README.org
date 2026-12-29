@@ -1,12 +1,13 @@
-#+title: nixgen — read-only Nix generation explorer
+#+title: nixgen — Nix generation explorer and safe cleanup
 #+author: nix-generation-explorer
 #+startup: overview
 
 * Overview
 
 =nixgen= is a terminal UI written in [[https://github.com/grisetio/blood][Blood]] for exploring NixOS
-and Home Manager generations. It is deliberately read-only: it never deletes generations, runs the
-garbage collector, switches profiles, edits Nix state, or requires root.
+and Home Manager generations. Browsing, comparisons, overviews, GC-root inspection, and dependency
+queries are read-only. Destructive cleanup actions exist only behind explicit full-screen previews
+and exact-word confirmations; nixgen never runs sudo or edits files outside those confirmed actions.
 
 It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
 two closures, estimates reclaimable old-generation space, enumerates GC roots, explains dependency
@@ -68,29 +69,48 @@ views, and includes a help overlay and yank-path actions.
   overview, press =w= to inspect the =nix why-depends= tree. On list and GC root views this opens
   the prompt for a store path or package; in overviews it uses the generation root and selected
   package path immediately. Missing dependencies and command errors are shown clearly.
-- *Reclaim estimate* — press =e= for a read-only summary of old System/Home generations and an
-  estimated reclaimable upper bound. Current and booted generations are excluded; sizes still
-  loading are shown as pending. Shared closures are counted per generation, so actual GC savings
-  may be lower.
+- *Reclaim estimate & safe cleanup* — press =e= for an old-generation summary and reclaimable
+  upper bound. Current and booted generations are excluded; sizes still loading are shown as
+  pending. Shared closures are counted per generation, so actual GC savings may be lower. Press
+  =d= on a generation list row (System/Home) or on a Reclaim row to delete one generation, or =D=
+  in Reclaim to delete all old System and standalone Home generations except current/booted.
+  Press =c= in Reclaim to run =nix-collect-garbage= and =p= to run =nix store optimise=
+  (packages cleaner). Every action opens a preview showing the exact target and argv and requires
+  typing =DELETE=, =DELETE ALL=, =GC=, or =OPTIMISE= before anything runs. Commands run as the
+  current user through direct argv, never a shell and never sudo. Embedded Home Manager generations
+  are deleted by deleting their System generation instead.
 - *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
   generation store path in list tabs (Devenv project path on the Devenv tab), selected path in the
   System, Home Manager, Devenv, or unit detail overviews, resolved target path for GC roots, and
   store path for reclaim rows.
-- *Help overlay* — press =?= from any view for the scrollable key-binding and read-only reference;
+- *Help overlay* — press =?= from any view for the scrollable key-binding and safety reference;
   =Esc=, =h=, or =?= closes it and returns to the previous view.
 - *Config* — optional TOML file overrides profile directories; invalid configuration displays a
   clear error instead of crashing.
 - *Home Manager module* — exposes =homeManagerModules.default= installs the package and writes the
   config file.
 
-* Read-only guarantees
+* Read-only default and cleanup safety
 
-- Generation profiles and links are only read, never modified.
+- Browsing, generation lists, comparisons, GC-root inspection, why-depends, and all overview views
+  are read-only.
 - GC roots are enumerated by reading =/nix/var/nix/gcroots= with filesystem calls. =nix-store --gc
   --print-roots= is intentionally not used because it can remove stale root links and temporary
   root files as a side effect.
-- External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
-  =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
+- Query commands are read-only: =nix path-info=, =nix store diff-closures=, and =nix why-depends=.
+  Arguments are passed directly as argv, never through a shell string.
+- Destructive actions are only reachable through a full-screen preview that shows the target,
+  profile/link paths, exact command, warnings, and the exact word to type. Pressing =Enter= with a
+  non-matching word never queues a command; =Esc= cancels.
+- Supported destructive commands are =nix-env --profile <path> --delete-generations <numbers>=,
+  =nix-collect-garbage=, and =nix store optimise=. Each runs directly by argv with no shell.
+- Deletion refuses current and booted generations, refuses embedded Home Manager rows (delete their
+  System generation instead), and refuses Devenv environments. Bulk delete explicitly lists every
+  generation number and keeps current/booted entries.
+- =D= delete-all never uses =nix-env --delete-generations old=; it passes explicit numbers so
+  protected generations cannot be swept by surprise.
+- =nixgen= never invokes =sudo= or any other privilege escalation. Commands run as the current
+  user; permission failures are shown in the cleanup result view.
 - System overview and systemd unit detail only read files and links under the selected generation
   store path.
 - Home Manager overview only reads files and links under the selected Home generation store path
@@ -98,10 +118,9 @@ views, and includes a help overlay and yank-path actions.
 - Embedded Home Manager generations are discovered by scanning system generation
   =home-manager-<user>.service= units; standalone profile links are still checked first.
 - Devenv environment overview only reads project files and links under =.devenv= and =devenv.nix=.
-- Reclaim estimate is informational only; it never deletes generations or invokes GC.
+- Reclaim estimate and generation sizes are informational only.
 - Yank only emits an OSC 52 clipboard escape sequence to the terminal; no files are written.
-- =nixgen= does not invoke =nix-env --delete-generations=, =nix-collect-garbage=, =nixos-rebuild=,
-  =home-manager=, or any command requiring elevated privileges.
+- =nixgen= does not invoke =nixos-rebuild=, =home-manager=, or profile switching commands.
 
 * Requirements
 
@@ -113,6 +132,9 @@ views, and includes a help overlay and yank-path actions.
 - Optional: Home Manager profile links under the standard locations or directories configured in
   the config file. Home Manager embedded as a NixOS module is detected automatically from the
   system generations, even when no standalone Home Manager profile links exist.
+- Optional privileges for destructive cleanup: =nixgen= runs commands as the current user without
+  sudo. Deleting System generations, garbage collection, and store optimisation usually need to be
+  run by root (start nixgen with appropriate privileges or run the previewed command manually).
 
 * Install and run
 
@@ -181,7 +203,8 @@ profile directories.
 | =c=             | Open comparison view                                          |
 | =w=             | Why-depends prompt for the selected generation                |
 | =R=             | Open GC roots view                                            |
-| =e=             | Open read-only reclaim estimate for old generations           |
+| =e=             | Open reclaim estimate and safe cleanup actions                |
+| =d=             | Delete selected System/Home generation (requires DELETE)      |
 | =y=             | Yank selected path (Devenv: project path)                     |
 | =?=             | Open help overlay                                             |
 | =r=             | Reload generations, config, and sizes                         |
@@ -293,7 +316,7 @@ profile directories.
 | =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
 
-** Reclaim estimate view
+** Reclaim estimate and cleanup view
 
 | Key             | Action                                                        |
 |-----------------+---------------------------------------------------------------|
@@ -302,10 +325,27 @@ profile directories.
 | =g= =g= / =G=   | Top / bottom                                                  |
 | =Home= / =End=  | Top / bottom                                                  |
 | =y=             | Yank selected old generation store path                       |
+| =d=             | Delete selected old generation (preview then type DELETE)     |
+| =D=             | Delete all old generations (preview then type DELETE ALL)     |
+| =c=             | Collect garbage with nix-collect-garbage (type GC)            |
+| =p=             | Optimise Nix store / packages cleaner (type OPTIMISE)         |
 | =r=             | Reload generations                                            |
 | =Esc= / =e= / =h= / =Left= | Return to generation list                          |
 | =?=             | Open help overlay                                             |
 | =q=             | Quit                                                          |
+
+** Confirmation and cleanup result views
+
+The confirmation view lists the exact target, paths, warnings, and argv, and shows the word that
+must be typed exactly (=DELETE=, =DELETE ALL=, =GC=, or =OPTIMISE=). Typing edits the input;
+=Backspace= deletes; =Ctrl-U= clears; =Enter= runs only when the word matches; =Esc= cancels and
+returns to the previous view. A mismatch shows an error and never runs a command.
+
+The cleanup result view displays the command stdout/stderr while running and after completion, or
+the permission/process error clearly. =j=/=k= and =Ctrl-D=/=Ctrl-U= scroll; =gg=/=G= and
+=Home=/=End= jump; =Esc= or =h=/=Left= returns to the previous view. Successful deletions reload
+generations automatically. No sudo is attempted; run nixgen or the previewed command with
+appropriate privileges when required.
 
 ** Help overlay
 
@@ -318,10 +358,11 @@ profile directories.
 | =Esc= / =h= / =Left= / =?= | Return to the previous view                         |
 | =q=             | Quit                                                          |
 
-** Search / Why prompts
+** Search / Why / Confirmation prompts
 
 Typing appends text; =Backspace= deletes a character; =Ctrl-U= clears the field; =Enter= submits
-(or keeps the search filter); =Esc= cancels. In the search prompt, matches update live.
+(or keeps the search filter, or executes a matching confirmation word); =Esc= cancels. In the
+search prompt, matches update live.
 
 * Configuration
 
@@ -369,6 +410,14 @@ this exact format; see =fixtures/config-hm-example.toml=.
   booted system generation's Home Manager service path.
 - Overview search is a case-insensitive substring match over displayed row fields rather than the
   fuzzy matcher used by the generation lists.
+- Cleanup commands run asynchronously in a background worker. Delete, GC, and optimise failures show
+  the process stderr/stdout without crashing; a Delete-all across both profiles stops at the first
+  failing command and reports the error. Re-run =r= after fixing permissions to refresh the lists.
+- Reclaim and Delete-all exclude derived embedded Home Manager rows; standalone Home rows are deleted
+  through their =home-manager= profile. Embedded Home Manager lives under the System profile.
+- =nix-collect-garbage= and =nix store optimise= affect the whole Nix store and generally need root
+  on NixOS. The preview shows the exact command if you prefer to run it manually with elevated
+  privileges.
 - Reclaim estimate sums closure sizes of old System/Home generations; because closures overlap, it
   is an upper bound rather than an exact GC savings number. Pending sizes are reported explicitly.
 - Yank uses OSC 52; terminals that disable clipboard writes will ignore the sequence. nixgen itself
@@ -399,8 +448,9 @@ nix flake check
 
 Tests do not run Nix against the host for feature behavior: parsing, diff classification, GC-root
 classification, fuzzy search, config parsing, argv construction, cache deduplication, and UI state
-transitions are tested with real saved fixtures and in-memory state. PTY smoke checks exercise the
-real Nix integration.
+transitions are tested with real saved fixtures and in-memory state. Destructive cleanup tests verify
+argv, protected-generation guards, typed confirmation gates, and cancellation without executing any
+destructive command against the host. PTY smoke checks exercise the real Nix integration.
 
 Fixtures currently include:
 

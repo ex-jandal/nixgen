@@ -484,3 +484,53 @@ test "system package roots and unit helpers" {
     assert packages[1].name == "alpha"
     assert packages[2].name == "small"
 }
+
+test "derives profile paths and blocks unsafe generation deletion" {
+    let sys = Generation {
+        kind: .System, number: 606,
+        link_path: "/nix/var/nix/profiles/system-606-link",
+        store_path: "/nix/store/sys", date: "d"
+    }
+    assert profile_path_for_generation(sys) == "/nix/var/nix/profiles/system"
+    assert generation_delete_block_reason(sys) == ""
+    let curr = Generation {
+        kind: .System, number: 606,
+        link_path: "/nix/var/nix/profiles/system-606-link",
+        store_path: "/nix/store/sys", date: "d", current: true
+    }
+    assert generation_delete_block_reason(curr).contains("current")
+    let boot = Generation {
+        kind: .System, number: 605,
+        link_path: "/nix/var/nix/profiles/system-605-link",
+        store_path: "/nix/store/boot", date: "d", booted: true
+    }
+    assert generation_delete_block_reason(boot).contains("booted")
+    let home = Generation {
+        kind: .Home, number: 4,
+        link_path: "/home/u/.local/state/nix/profiles/home-manager-4-link",
+        store_path: "/nix/store/home", date: "d"
+    }
+    assert profile_path_for_generation(home) == "/home/u/.local/state/nix/profiles/home-manager"
+    assert generation_delete_block_reason(home) == ""
+    let embedded = Generation {
+        kind: .Home, number: 606,
+        link_path: "/nix/var/nix/profiles/system-606-link",
+        store_path: "/nix/store/hm", date: "d", origin: "embedded u"
+    }
+    assert profile_path_for_generation(embedded) == ""
+    assert generation_delete_block_reason(embedded).contains("Embedded Home Manager")
+    let dev = Generation {
+        kind: .Devenv, number: 1,
+        link_path: "/home/u/proj/.devenv/gc/shell",
+        store_path: "/nix/store/dev", date: "d"
+    }
+    assert profile_path_for_generation(dev) == ""
+    assert generation_delete_block_reason(dev).contains("Devenv environments")
+}
+
+test "formats cleanup command previews safely" {
+    let argv: [str] = ["nix-env", "--profile", "/tmp/a b", "--delete-generations", "1"]
+    assert format_argv(argv) == "nix-env --profile '/tmp/a b' --delete-generations 1"
+    let nums: [u64] = [1, 2, 3]
+    assert format_generation_numbers(nums) == "1, 2, 3"
+}
