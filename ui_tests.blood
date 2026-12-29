@@ -708,7 +708,7 @@ test "devenv tab renders project rows and cycles with tabs" {
     }
 }
 
-test "devenv tab supports search, mark, compare and why prompts" {
+test "devenv tab supports search, mark, why and environment overview" {
     provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
         let st = State.new()
         st.tab = .Devenv
@@ -743,15 +743,16 @@ test "devenv tab supports search, mark, compare and why prompts" {
         let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
         let c: u32 = 'c'
         let _ = handle_key(mut st, c, 0)
-        assert st.view is .Compare
-        assert st.compare.kind is .Devenv
-        assert st.compare.from_name == "satrix"
-        assert st.compare.to_name == "learn_c"
-        assert st.compare.from_store == "/nix/store/bbb-devenv-shell"
-        assert st.compare.to_store == "/nix/store/aaa-devenv-shell"
+        assert st.view is .DevenvInfo
+        assert st.devenv_info.project == "/home/u/project/satrix"
+        assert st.devenv_info.label == "satrix"
+        assert st.devenv_info.error.contains("No .devenv directory")
         let app2 = tui.TestApp.new<Msg>(110, 24)
         app2.draw { mut v => draw(mut st, mut v) }
-        assert app2.contains("satrix → learn_c")
+        assert app2.contains("Environment overview")
+        assert app2.contains("No .devenv directory")
+        let _ = handle_key(mut st, terminal.KEY_ESCAPE, 0)
+        assert st.view is .List
     }
 }
 
@@ -1071,32 +1072,78 @@ test "yank copies selected store path and Devenv project path" {
     }
 }
 
-test "devenv compare groups changes into only-from, only-to and changed" {
-    let st = State.new()
-    st.view = .Compare
-    st.compare = CompareView {
-        id: 1u64
-        kind: .Devenv
-        from_number: 1u64
-        to_number: 2u64
-        from_store: "/nix/store/aaa-devenv-shell"
-        to_store: "/nix/store/bbb-devenv-shell"
-        from_date: "2026-12-28 10:00"
-        to_date: "2026-12-29 10:00"
-        from_name: "learn_c"
-        to_name: "satrix"
-        loading: false
-        error: ""
-        lines: nixgen.model.parse_diff_lines("ada: 4.0.0 → ∅, -736.9 KiB\njq: ∅ → 1.8.2, 482.9 KiB\nbrotli: 1.2.1 → 1.2.0, 111.2 KiB")
-        scroll: 0u64
+priv fn sample_devenv_overview() -> nixgen.model.DevenvOverview {
+    nixgen.model.DevenvOverview {
+        project: "/home/u/project/satrix"
+        shell_path: "/nix/store/aaa-devenv-shell"
+        profile_path: "/nix/store/bbb-devenv-profile"
+        bash_path: "/nix/store/ccc-bash/bin/bash"
+        run_path: "/run/user/1000/devenv-xyz"
+        apps: [
+            nixgen.model.DevenvApp { name: "cargo", package: "cargo-1.100.0", target: "/nix/store/ddd-cargo/bin/cargo" },
+            nixgen.model.DevenvApp { name: "rustc", package: "rustc-1.100.0", target: "/nix/store/eee-rustc/bin/rustc" },
+        ]
+        services: ["postgres"]
+        declared_processes: ["web"]
+        runtime_processes: ["worker"]
+        tasks: ["devenv:enterShell"]
+        env: [
+            nixgen.model.DevenvEnvVar { key: "RUST_BACKTRACE", value: "1", source: "devenv.nix" },
+            nixgen.model.DevenvEnvVar { key: "LIBCLANG_PATH", value: "/nix/store/libclang/lib", source: "shell-env.sh" },
+        ]
+        profile_dirs: [
+            nixgen.model.DevenvProfileDir { name: "bin", path: "/nix/store/bbb-devenv-profile/bin", count: 2u64 },
+        ]
+        roots: [
+            nixgen.model.DevenvRoot { name: "shell", target: "/nix/store/aaa-devenv-shell", dangling: false },
+            nixgen.model.DevenvRoot { name: "task-config", target: "/nix/store/zzz-tasks.json", dangling: true },
+        ]
     }
-    let app = tui.TestApp.new<Msg>(120, 26)
-    app.draw { mut v => draw(mut st, mut v) }
-    assert app.contains("Environment compare")
-    assert app.contains("Only in learn_c (1)")
-    assert app.contains("Only in satrix (1)")
-    assert app.contains("Changed between environments (1)")
-    assert app.contains("ada:")
-    assert app.contains("jq:")
-    assert app.contains("brotli:")
+}
+
+test "devenv overview renders apps, services, processes, env and roots" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.view = .DevenvInfo
+        let rows = build_devenv_info_rows(sample_devenv_overview())
+        st.devenv_info = DevenvInfoView {
+            project: "/home/u/project/satrix"
+            label: "satrix"
+            rows
+            error: ""
+            selected: 0u64
+            scroll: 0u64
+        }
+        let app = tui.TestApp.new<Msg>(130, 44)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Environment overview")
+        assert app.contains("satrix")
+        assert app.contains("PATHS")
+        assert app.contains("/nix/store/aaa-devenv-shell")
+        assert app.contains("APPLICATIONS (2)")
+        assert app.contains("cargo")
+        assert app.contains("cargo-1.100.0")
+        assert app.contains("SERVICES, PROCESSES & TASKS (4)")
+        assert app.contains("postgres")
+        assert app.contains("service")
+        assert app.contains("web")
+        assert app.contains("worker")
+        assert app.contains("devenv:enterShell")
+        assert app.contains("ENVIRONMENT (2)")
+        assert app.contains("RUST_BACKTRACE")
+        assert app.contains("shell-env.sh")
+        assert app.contains("PROFILE LAYOUT (1)")
+        assert app.contains("GC ROOTS (2)")
+        assert app.contains("task-config")
+        assert app.contains("dangling")
+        let j: u32 = 'j'
+        let _ = handle_key(mut st, j, 0)
+        let y: u32 = 'y'
+        let _ = handle_key(mut st, y, 0)
+        assert st.clipboard == .Some("/nix/store/bbb-devenv-profile")
+        let _ = take_clipboard(mut st)
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+    }
 }

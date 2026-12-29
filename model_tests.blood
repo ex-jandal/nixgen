@@ -345,19 +345,48 @@ test "reclaim summary excludes current and booted generations" {
     assert summary.pending == 1
 }
 
-test "groups diff lines by change kind" {
-    let lines: Vec<DiffLine> = [
-        DiffLine { text: "jq: ∅ → 1.8.2", kind: .Added },
-        DiffLine { text: "ada: 4.0.0 → ∅", kind: .Removed },
-        DiffLine { text: "brotli: 1.0 → 2.0", kind: .Changed },
-        DiffLine { text: "curl: ∅ → 8.0", kind: .Added },
-    ]
-    let groups = group_diff_lines(lines.view_of())
-    assert groups.len() == 3
-    assert groups[0].kind is .Removed
-    assert groups[0].lines.len() == 1
-    assert groups[1].kind is .Added
-    assert groups[1].lines.len() == 2
-    assert groups[2].kind is .Changed
-    assert groups[2].lines.len() == 1
+
+test "store package name parses nested store targets" {
+    assert store_package_name("/nix/store/0123456789abcdefghijklmnopqrstuv-cargo-1.100.0/bin/cargo") == "cargo-1.100.0"
+    assert store_package_name("/nix/store/0123456789abcdefghijklmnopqrstuv-tool") == "tool"
+    assert store_package_name("/tmp/local/bin/tool") == "tool"
+}
+
+test "shell env parser filters noise and keeps longest values" {
+    let text = "PATH='/nix/store/aaa-coreutils/bin:/nix/store/bbb-bash/bin'\nNIX_BUILD_TOP=/tmp/build\noutputHash=abc\nshellHook='eval foo'\ntmpdir=\"/tmp/x\"\nexport PATH\nPATH='/nix/store/aaa-coreutils/bin:/nix/store/bbb-bash/bin:/nix/store/ccc-extra'\nCPATH='/nix/store/ccc-glibc/include'\n__ETC=/noise\nDEVENV_ROOT='/home/u/project'\n"
+    let vars = parse_shell_env(text)
+    assert vars.len() == 3
+    assert has_env_key(vars.view_of(), "PATH")
+    assert !has_env_key(vars.view_of(), "NIX_BUILD_TOP")
+    assert !has_env_key(vars.view_of(), "outputHash")
+    assert !has_env_key(vars.view_of(), "__ETC")
+    for v in vars {
+        if v.key == "PATH" {
+            assert v.value == "/nix/store/aaa-coreutils/bin:/nix/store/bbb-bash/bin:/nix/store/ccc-extra"
+        }
+        if v.key == "DEVENV_ROOT" { assert v.value == "/home/u/project" }
+    }
+    let long = truncate_env_value("/nix/store/aaa-very-long-package-name/bin:/nix/store/bbb-another-very-long-package-name/bin:/nix/store/ccc-third-long-package-name/bin", 40u64)
+    assert long.len() > 40u64
+    assert long.ends_with("…")
+}
+
+test "devenv config parser extracts env, services and processes" {
+    let text = "{\n  api = \"24\";\n  languages.python = {\n    enable = true;\n  };\n  env = {\n    RUST_BACKTRACE = \"1\";\n    LIBCLANG_PATH = \"/nix/store/libclang/lib\";\n  };\n  services.postgres.enable = true;\n  processes.web.exec = \"npm run dev\";\n  enterShell = ''\n    export ANDROID_HOME=\"$$HOME/Android/Sdk\";\n  '';\n}\n"
+    let info = parse_devenv_config(text)
+    assert info.env.len() == 3
+    assert has_env_key(info.env.view_of(), "RUST_BACKTRACE")
+    assert has_env_key(info.env.view_of(), "LIBCLANG_PATH")
+    assert has_env_key(info.env.view_of(), "ANDROID_HOME")
+    assert info.services.len() == 1 && info.services[0] == "postgres"
+    assert info.processes.len() == 1 && info.processes[0] == "web"
+    for v in info.env {
+        if v.key == "ANDROID_HOME" {
+            assert v.source == "enterShell"
+            assert v.value == "$$HOME/Android/Sdk"
+        }
+        if v.key == "RUST_BACKTRACE" { assert v.value == "1" }
+    }
+    let empty = parse_devenv_config("{}\n# no declarations\n")
+    assert empty.env.len() == 0 && empty.services.len() == 0 && empty.processes.len() == 0
 }

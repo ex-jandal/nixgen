@@ -19,6 +19,7 @@ pub service NixBackend default NixBackend.Live {
     fn why_depends(root_path: str, dependency: str) -> str fails { NixError };
     fn config() -> nixgen.model.Config fails { NixError };
     fn closure_entries(store_path: str) -> Vec<nixgen.model.ClosureEntry> fails { NixError };
+    fn devenv_overview(project_root: str) -> nixgen.model.DevenvOverview fails { NixError };
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -416,6 +417,156 @@ priv fn collect_gc_links(dir: str, depth: u64, mut out: Vec<str>) needs { std.sy
     }
 }
 
+priv fn text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { let v = std.sys.Fs.read_text(path)?; .Some(v) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn lines_trimmed(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() > 0 { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn collect_devenv_apps(profile_dir: str) -> Vec<nixgen.model.DevenvApp> needs { std.sys.Fs } {
+    let out = Vec.new<nixgen.model.DevenvApp>()
+    if profile_dir.len() == 0 { return out }
+    let bin_dir = std.path.join(profile_dir, "bin")
+    let .Some(entries) = list_opt(bin_dir) else { return out }
+    for e in entries {
+        let name = e.name
+        if name.len() == 0 || name.starts_with(".") { continue }
+        let link = std.path.join(bin_dir, name)
+        let target = read_link_opt(link) ?? ""
+        let package = if target.len() > 0 { nixgen.model.store_package_name(target) } else { "unknown" }
+        out.push(nixgen.model.DevenvApp { name: name.clone(), package, target })
+    }
+    nixgen.model.sort_devenv_apps(mut out)
+    out
+}
+
+priv fn push_profile_dir(mut out: Vec<nixgen.model.DevenvProfileDir>, profile_dir: str, name: str) needs { std.sys.Fs } {
+    if profile_dir.len() == 0 { return }
+    let path = std.path.join(profile_dir, name)
+    match list_opt(path) {
+        .Some(entries) => out.push(nixgen.model.DevenvProfileDir {
+            name: name.clone()
+            path: path.clone()
+            count: entries.len()
+        }),
+        .None => (),
+    }
+}
+
+priv fn collect_profile_dirs(profile_dir: str) -> Vec<nixgen.model.DevenvProfileDir> needs { std.sys.Fs } {
+    let out = Vec.new<nixgen.model.DevenvProfileDir>()
+    push_profile_dir(mut out, profile_dir, "bin")
+    push_profile_dir(mut out, profile_dir, "lib")
+    push_profile_dir(mut out, profile_dir, "include")
+    push_profile_dir(mut out, profile_dir, "libexec")
+    push_profile_dir(mut out, profile_dir, "share")
+    push_profile_dir(mut out, profile_dir, "etc")
+    out
+}
+
+priv fn collect_devenv_roots(devenv_dir: str) -> Vec<nixgen.model.DevenvRoot> needs { std.sys.Fs } {
+    let out = Vec.new<nixgen.model.DevenvRoot>()
+    let gc_dir = std.path.join(devenv_dir, "gc")
+    let .Some(entries) = list_opt(gc_dir) else { return out }
+    for e in entries {
+        let name = e.name
+        let link = std.path.join(gc_dir, name)
+        let raw = read_link_opt(link) ?? ""
+        let resolved = resolve_opt(link)
+        let (target, dangling) = match resolved {
+            .Some(p) => (p, false),
+            .None => (raw.clone(), true),
+        }
+        out.push(nixgen.model.DevenvRoot { name: name.clone(), target, dangling })
+    }
+    nixgen.model.sort_devenv_roots(mut out)
+    out
+}
+
+priv fn collect_runtime_processes(run_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    if run_dir.len() == 0 { return out }
+    let proc_dir = std.path.join(run_dir, "processes")
+    let .Some(entries) = list_opt(proc_dir) else { return out }
+    for e in entries {
+        if e.name.len() > 0 { out.push(e.name.clone()) }
+    }
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+/// Collects read-only environment overview data from a Devenv project directory.
+pub fn fetch_devenv_overview(project_root: str) -> nixgen.model.DevenvOverview needs { std.sys.Fs } fails { NixError } {
+    let devenv_dir = std.path.join(project_root, ".devenv")
+    match stat_opt(devenv_dir) {
+        .None => fail NixError { message: "No .devenv directory at ${devenv_dir}" },
+        _ => (),
+    }
+    let gc_dir = std.path.join(devenv_dir, "gc")
+    let profile_link = std.path.join(devenv_dir, "profile")
+    let shell_link = std.path.join(gc_dir, "shell")
+    let bash_link = std.path.join(devenv_dir, "bash-bash")
+    let run_link = std.path.join(devenv_dir, "run")
+    let shell_path = read_link_opt(shell_link) ?? ""
+    let profile_path = read_link_opt(profile_link) ?? ""
+    let bash_path = read_link_opt(bash_link) ?? ""
+    let run_path = read_link_opt(run_link) ?? ""
+    let profile_dir = resolve_opt(profile_link) ?? ""
+    let run_dir = resolve_opt(run_link) ?? ""
+    let apps = collect_devenv_apps(profile_dir)
+    let profile_dirs = collect_profile_dirs(profile_dir)
+    let roots = collect_devenv_roots(devenv_dir)
+    let runtime_processes = collect_runtime_processes(run_dir)
+    let tasks = match text_opt(std.path.join(devenv_dir, "task-names.txt")) {
+        .Some(text) => lines_trimmed(text),
+        .None => Vec.new<str>(),
+    }
+    let env = Vec.new<nixgen.model.DevenvEnvVar>()
+    match text_opt(std.path.join(devenv_dir, "shell-env.sh")) {
+        .Some(text) => {
+            for v in nixgen.model.parse_shell_env(text) { env.push(v.clone()) }
+        },
+        .None => (),
+    }
+    let cfg = match text_opt(std.path.join(project_root, "devenv.nix")) {
+        .Some(text) => nixgen.model.parse_devenv_config(text),
+        .None => nixgen.model.DevenvConfigInfo.new(),
+    }
+    for v in cfg.env {
+        if !nixgen.model.has_env_key(env.view_of(), v.key) { env.push(v.clone()) }
+    }
+    let services = Vec.new<str>()
+    for s in cfg.services { services.push(s.clone()) }
+    let declared_processes = Vec.new<str>()
+    for p in cfg.processes { declared_processes.push(p.clone()) }
+    nixgen.model.sort_devenv_env(mut env)
+    nixgen.model.DevenvOverview {
+        project: project_root.clone()
+        shell_path
+        profile_path
+        bash_path
+        run_path
+        apps
+        services
+        declared_processes
+        runtime_processes
+        tasks
+        env
+        profile_dirs
+        roots
+    }
+}
+
 /// Walks `/nix/var/nix/gcroots` read-only and resolves each root symlink.
 pub fn fetch_gc_roots() -> Vec<nixgen.model.GcRoot> needs { std.sys.Fs } {
     let links = Vec.new<str>()
@@ -574,5 +725,9 @@ pub layer NixBackend.Live: NixBackend needs { std.sys.Fs, std.sys.Env, std.sys.C
 
     fn closure_entries(store_path: str) -> Vec<nixgen.model.ClosureEntry> fails { NixError } {
         fetch_closure_entries(store_path)?
+    }
+
+    fn devenv_overview(project_root: str) -> nixgen.model.DevenvOverview fails { NixError } {
+        fetch_devenv_overview(project_root)?
     }
 }

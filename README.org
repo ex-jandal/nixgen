@@ -11,7 +11,8 @@ garbage collector, switches profiles, edits Nix state, or requires root.
 It shows System and Home Manager generations plus Devenv environments with closure sizes, browses
 closure package contents, compares two closures, estimates reclaimable old-generation space,
 enumerates GC roots, explains dependency chains with =nix why-depends=, supports fuzzy search over
-generations, Devenv projects, and packages, and includes a help overlay and yank-path actions.
+generations, Devenv projects, and packages, shows a read-only environment overview for Devenv
+projects, and includes a help overlay and yank-path actions.
 
 * Features
 
@@ -20,7 +21,13 @@ generations, Devenv projects, and packages, and includes a help overlay and yank
 - *Devenv environments* — a Devenv tab discovered from Devenv GC roots under =.devenv=, one row
   per project, preferring =.devenv/gc/shell= then =.devenv/profile= (falling back to another
   rooted path). Shows project path, date, closure size, and target store path; supports search,
-  comparison, and why-depends like other tabs.
+  the environment overview (press =c= or =Enter=), and why-depends like other tabs.
+- *Devenv environment overview* — press =c= or =Enter= on a Devenv row to inspect the project's
+  shell/profile/bash/run paths, exposed applications and their packages, services, declared and
+  runtime processes, tasks, environment variables (from =.devenv/shell-env.sh= and =devenv.nix=
+  declarations, filtering Nix build internals), profile directory counts, and GC roots. Scroll
+  with =j=/=k=, =Ctrl-D=/=Ctrl-U=, =gg=/=G=; press =r= to reload and =Esc= or =c= to return. Reads
+  files only; no Nix evaluation or shell execution is performed.
 - *Closure sizes* — loaded in the background through =nix path-info --json -r -s -S=; cached once
   per store path and shared across generations, tabs, and reloads.
 - *Closure contents* — press =o= on a generation to browse every store path in its closure, sorted
@@ -30,9 +37,8 @@ generations, Devenv projects, and packages, and includes a help overlay and yank
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
   newest when the newest is selected), or mark a generation with =Space= to compare it against the
   selected one. Differences come from =nix store diff-closures=, with added, removed, and changed
-  packages highlighted and a signed closure-size delta. On the Devenv tab, =c= compares two project
-  environments and groups the result into *Only in FROM*, *Only in TO*, and *Changed between
-  environments* sections with package counts.
+  packages highlighted and a signed closure-size delta. On the Devenv tab, =c= or =Enter= opens
+  the environment overview instead of comparing closures.
 - *Fuzzy search* — press =/=, type a query, and filter the active tab live. Generation number,
   kind, date, markers, and store path are searchable.
 - *GC roots* — press =R= for a read-only filesystem walk of =/nix/var/nix/gcroots= grouped by
@@ -46,7 +52,8 @@ generations, Devenv projects, and packages, and includes a help overlay and yank
   may be lower.
 - *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
   generation store path in list tabs (Devenv project path on the Devenv tab), package store path
-  in closure contents, resolved target path for GC roots, and store path for reclaim rows.
+  in closure contents, selected app/env/root path in the Devenv environment overview, resolved
+  target path for GC roots, and store path for reclaim rows.
 - *Help overlay* — press =?= from any view for the scrollable key-binding and read-only reference;
   =Esc=, =h=, or =?= closes it and returns to the previous view.
 - *Config* — optional TOML file overrides profile directories; invalid configuration displays a
@@ -63,6 +70,7 @@ generations, Devenv projects, and packages, and includes a help overlay and yank
 - External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
   =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
 - Closure contents browser only reads =nix path-info= output; it never modifies store paths.
+- Devenv environment overview only reads project files and links under =.devenv= and =devenv.nix=.
 - Reclaim estimate is informational only; it never deletes generations or invokes GC.
 - Yank only emits an OSC 52 clipboard escape sequence to the terminal; no files are written.
 - =nixgen= does not invoke =nix-env --delete-generations=, =nix-collect-garbage=, =nixos-rebuild=,

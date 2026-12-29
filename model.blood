@@ -584,32 +584,6 @@ pub fn search_closure_entries(query: str, entries: [ClosureEntry]) -> Vec<u64> {
     out
 }
 
-/// One group of closure diff lines with the same change kind.
-@derive(Eq, Show)
-pub struct DiffGroup {
-    pub kind: DiffKind
-    pub lines: Vec<DiffLine>
-}
-
-/// Groups diff lines into removed, added, and changed sections in that order.
-pub fn group_diff_lines(lines: [DiffLine]) -> Vec<DiffGroup> {
-    let out = Vec.new<DiffGroup>()
-    let removed = Vec.new<DiffLine>()
-    let added = Vec.new<DiffLine>()
-    let changed = Vec.new<DiffLine>()
-    for line in lines {
-        match line.kind {
-            .Removed => removed.push(line.clone()),
-            .Added => added.push(line.clone()),
-            .Changed => changed.push(line.clone()),
-        }
-    }
-    if removed.len() > 0 { out.push(DiffGroup { kind: .Removed, lines: removed }) }
-    if added.len() > 0 { out.push(DiffGroup { kind: .Added, lines: added }) }
-    if changed.len() > 0 { out.push(DiffGroup { kind: .Changed, lines: changed }) }
-    out
-}
-
 /// Old generations that are not protected as current or booted.
 pub fn reclaim_generations(gens: [Generation]) -> Vec<Generation> {
     let out = Vec.new<Generation>()
@@ -640,4 +614,311 @@ pub fn reclaim_summary(gens: [Generation]) -> ReclaimSummary {
         }
     }
     ReclaimSummary { count, bytes, pending }
+}
+
+/// A command exposed by a Devenv profile's bin directory.
+@derive(Eq, Show)
+pub struct DevenvApp {
+    pub name: str
+    pub package: str
+    pub target: str
+}
+
+/// An environment variable shown in the Devenv environment overview.
+@derive(Eq, Show)
+pub struct DevenvEnvVar {
+    pub key: str
+    pub value: str
+    pub source: str
+}
+
+/// A top-level link inside a Devenv project's gc directory.
+@derive(Eq, Show)
+pub struct DevenvRoot {
+    pub name: str
+    pub target: str
+    pub dangling: bool
+}
+
+/// A top-level directory in the Devenv profile with entry count.
+@derive(Eq, Show)
+pub struct DevenvProfileDir {
+    pub name: str
+    pub path: str
+    pub count: u64
+}
+
+/// Read-only description of one Devenv project environment.
+@derive(Eq, Show)
+pub struct DevenvOverview {
+    pub project: str
+    pub shell_path: str
+    pub profile_path: str
+    pub bash_path: str
+    pub run_path: str
+    pub apps: Vec<DevenvApp>
+    pub services: Vec<str>
+    pub declared_processes: Vec<str>
+    pub runtime_processes: Vec<str>
+    pub tasks: Vec<str>
+    pub env: Vec<DevenvEnvVar>
+    pub profile_dirs: Vec<DevenvProfileDir>
+    pub roots: Vec<DevenvRoot>
+}
+
+pub fn DevenvOverview.new() -> DevenvOverview {
+    DevenvOverview {
+        project: ""
+        shell_path: ""
+        profile_path: ""
+        bash_path: ""
+        run_path: ""
+        apps: Vec.new<DevenvApp>()
+        services: Vec.new<str>()
+        declared_processes: Vec.new<str>()
+        runtime_processes: Vec.new<str>()
+        tasks: Vec.new<str>()
+        env: Vec.new<DevenvEnvVar>()
+        profile_dirs: Vec.new<DevenvProfileDir>()
+        roots: Vec.new<DevenvRoot>()
+    }
+}
+
+/// Parsed env/services/processes hints from a project's devenv.nix.
+@derive(Eq, Show)
+pub struct DevenvConfigInfo {
+    pub env: Vec<DevenvEnvVar>
+    pub services: Vec<str>
+    pub processes: Vec<str>
+}
+
+pub fn DevenvConfigInfo.new() -> DevenvConfigInfo {
+    DevenvConfigInfo {
+        env: Vec.new<DevenvEnvVar>()
+        services: Vec.new<str>()
+        processes: Vec.new<str>()
+    }
+}
+
+/// Extracts the package name from a store path or a path inside one.
+pub fn store_package_name(target: str) -> str {
+    let prefix = "/nix/store/"
+    if !target.starts_with(prefix) {
+        return package_name(target)
+    }
+    let rel = target[prefix.len()..]
+    let end = rel.len()
+    for i in 0..rel.len() {
+        if rel.byte(i) == 47u8 { end = i; break }
+    }
+    package_name(rel[..end].clone())
+}
+
+priv fn is_env_var_name(name: str) -> bool {
+    if name.len() < 2 { return false }
+    let first = name.byte(0)
+    if !(first >= 65u8 && first <= 90u8) { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_env_noise(name: str) -> bool {
+    name.starts_with("nix_saved_")
+        || name.starts_with("NIX_")
+        || name.starts_with("output")
+        || name.starts_with("deps")
+        || name.starts_with("propagated")
+        || name.starts_with("__")
+        || name.ends_with("_FOR_BUILD")
+        || name == "configureFlags"
+        || name == "mesonFlags"
+        || name == "preInstallPhases"
+        || name == "phases"
+        || name == "defaultBuildInputs"
+        || name == "maybe_dir"
+        || name == "initialPath"
+        || name == "IFS"
+        || name == "PS4"
+        || name == "OSTYPE"
+        || name == "HOSTTYPE"
+        || name == "SIZE"
+        || name == "STRIP_FOR_BUILD"
+        || name == "STRINGS_FOR_BUILD"
+        || name == "READELF"
+        || name == "OBJDUMP"
+        || name == "preferLocalBuild"
+        || name == "strictDeps"
+        || name == "system"
+        || name == "hostPlatform"
+        || name == "OPTERR"
+        || name == "LINENO"
+        || name == "MACHTYPE"
+        || name == "OLDPWD"
+        || name == "IN_NIX_SHELL"
+        || name == "SOURCE_DATE_EPOCH"
+        || name == "HOST_PATH"
+        || name == "BASH"
+        || name == "CONFIG_SHELL"
+}
+
+priv fn strip_quotes(s: str) -> str {
+    let v = s.trim()
+    if v.len() >= 2 {
+        let a = v.byte(0)
+        let b = v.byte(v.len() - 1)
+        if (a == 39u8 && b == 39u8) || (a == 34u8 && b == 34u8) {
+            return v[1..v.len() - 1].clone()
+        }
+    }
+    v.clone()
+}
+
+pub fn truncate_env_value(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let cut = std.text.char_start_before(s, max)
+    "${s[..cut]}…"
+}
+
+priv fn push_env_unique(mut out: Vec<DevenvEnvVar>, v: DevenvEnvVar) {
+    for i in 0..out.len() {
+        if out[i].key == v.key {
+            if v.value.len() > out[i].value.len() {
+                out[i].value = v.value.clone()
+                out[i].source = v.source.clone()
+            }
+            return
+        }
+    }
+    out.push(v.clone())
+}
+
+priv fn push_str_unique(mut out: Vec<str>, value: str) {
+    for x in out {
+        if x == value { return }
+    }
+    out.push(value.clone())
+}
+
+/// Parses key=value assignments from `.devenv/shell-env.sh`, skipping Nix build noise.
+pub fn parse_shell_env(text: str) -> Vec<DevenvEnvVar> {
+    let out = Vec.new<DevenvEnvVar>()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") || line.starts_with("export ") { continue }
+        let eq = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == 61u8 { eq = i; break }
+        }
+        if eq == line.len() || eq == 0 { continue }
+        let name = line[..eq].trim()
+        if !is_env_var_name(name) || is_env_noise(name) { continue }
+        let value = strip_quotes(line[eq + 1..].clone())
+        if value.len() == 0 { continue }
+        if value.contains("$") && value.contains("{") && value.len() <= 24 { continue }
+        push_env_unique(mut out, DevenvEnvVar {
+            key: name.clone()
+            value: truncate_env_value(value, 160u64)
+            source: "shell-env.sh"
+        })
+    }
+    out
+}
+
+priv fn identifier_after(line: str, token: str) -> Option<str> {
+    let at = try { std.text.find(line, token)? } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let start = at + token.len()
+    let end = start
+    for i in start..line.len() {
+        let b = line.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+        if !ok { break }
+        end = i + 1
+    }
+    if end <= start { return .None }
+    .Some(line[start..end].clone())
+}
+
+/// Parses env, services, and processes hints from a project's devenv.nix.
+pub fn parse_devenv_config(text: str) -> DevenvConfigInfo {
+    let info = DevenvConfigInfo.new()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        if line.starts_with("export ") {
+            let rest = line[7..].trim()
+            let eq = rest.len()
+            for i in 0..rest.len() {
+                if rest.byte(i) == 61u8 { eq = i; break }
+            }
+            if eq > 0 && eq < rest.len() {
+                let name = rest[..eq].trim()
+                if is_env_var_name(name) && !is_env_noise(name) {
+                    let rawv = rest[eq + 1..].trim()
+                    let trimmed = if rawv.ends_with(";") { rawv[..rawv.len() - 1].trim() } else { rawv }
+                    let val = strip_quotes(trimmed)
+                    if val.len() > 0 {
+                        push_env_unique(mut info.env, DevenvEnvVar {
+                            key: name.clone()
+                            value: truncate_env_value(val, 160u64)
+                            source: "enterShell"
+                        })
+                    }
+                }
+            }
+        } else {
+            let eq = line.len()
+            for i in 0..line.len() {
+                if line.byte(i) == 61u8 { eq = i; break }
+            }
+            if eq > 0 && eq < line.len() {
+                let lhs = line[..eq].trim()
+                if is_env_var_name(lhs) {
+                    let rawv = line[eq + 1..].trim()
+                    let trimmed = if rawv.ends_with(";") { rawv[..rawv.len() - 1].trim() } else { rawv }
+                    let val = strip_quotes(trimmed)
+                    if val.len() > 0 && !val.starts_with("{") && !val.starts_with("[") {
+                        push_env_unique(mut info.env, DevenvEnvVar {
+                            key: lhs.clone()
+                            value: truncate_env_value(val, 160u64)
+                            source: "devenv.nix"
+                        })
+                    }
+                }
+            }
+        }
+        match identifier_after(line, "services.") {
+            .Some(name) => push_str_unique(mut info.services, name),
+            .None => (),
+        }
+        match identifier_after(line, "processes.") {
+            .Some(name) => push_str_unique(mut info.processes, name),
+            .None => (),
+        }
+    }
+    info
+}
+
+pub fn sort_devenv_apps(mut apps: Vec<DevenvApp>) {
+    apps.sort_by { a, b => a.name.cmp(b.name) }
+}
+
+pub fn sort_devenv_env(mut env: Vec<DevenvEnvVar>) {
+    env.sort_by { a, b => a.key.cmp(b.key) }
+}
+
+pub fn sort_devenv_roots(mut roots: Vec<DevenvRoot>) {
+    roots.sort_by { a, b => a.name.cmp(b.name) }
+}
+
+pub fn has_env_key(env: [DevenvEnvVar], key: str) -> bool {
+    for v in env {
+        if v.key == key { return true }
+    }
+    false
 }
