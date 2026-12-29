@@ -536,3 +536,50 @@ pub fn devenv_project_root(path: str) -> Option<str> {
     }
     .None
 }
+
+/// One store path inside a closure, with its closure and NAR sizes.
+@derive(Eq, Show)
+pub struct ClosureEntry {
+    pub path: str
+    pub name: str
+    pub closure_size: u64
+    pub nar_size: u64
+}
+
+/// Strips the 32-character Nix store hash prefix from a store basename.
+pub fn package_name(store_path: str) -> str {
+    let base = basename(store_path)
+    if base.len() > 33 && base.byte(32) == '-' {
+        return base[33..].clone()
+    }
+    base
+}
+
+/// Sorts closure entries by closure size descending, then package name ascending.
+pub fn sort_closure_entries(mut entries: Vec<ClosureEntry>) {
+    entries.sort_by { a, b =>
+        if a.closure_size != b.closure_size {
+            b.closure_size.cmp(a.closure_size)
+        } else {
+            a.name.cmp(b.name)
+        }
+    }
+}
+
+/// Fuzzy-matches closure entries by package name and full store path.
+pub fn search_closure_entries(query: str, entries: [ClosureEntry]) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(entries.len())
+    let q = query.trim()
+    if q.len() == 0 {
+        for i in 0..entries.len() { out.push(i) }
+        return out
+    }
+    let lines = Vec.with_capacity<str>(entries.len())
+    for e in entries {
+        lines.push("${e.name} ${e.path}")
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
+    for r in ranked { out.push(r.index) }
+    out
+}

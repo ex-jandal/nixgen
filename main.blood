@@ -26,12 +26,15 @@ pub fn main() -> u8 {
         let inbox_sink = inbox.sink()
         let inbox_sink2 = inbox_sink.share()
         let inbox_sink3 = inbox_sink.share()
+        let inbox_sink4 = inbox_sink.share()
         let req_ch = std.sync.Channel.unbounded<str>()
         let req_sink = req_ch.sink()
         let cmp_ch = std.sync.Channel.unbounded<nixgen.ui.CompareRequest>()
         let cmp_sink = cmp_ch.sink()
         let why_ch = std.sync.Channel.unbounded<nixgen.ui.WhyRequest>()
         let why_sink = why_ch.sink()
+        let contents_ch = std.sync.Channel.unbounded<nixgen.ui.ContentsRequest>()
+        let contents_sink = contents_ch.sink()
 
         let initial = nixgen.ui.take_requests(mut state)
         for p in initial {
@@ -48,6 +51,9 @@ pub fn main() -> u8 {
             }
             let why_task = fork {
                 nixgen.ui.why_worker(why_ch, inbox_sink3, waker)
+            }
+            let contents_task = fork {
+                nixgen.ui.contents_worker(contents_ch, inbox_sink4, waker)
             }
             status = tui.run(
                 mut rt,
@@ -71,6 +77,10 @@ pub fn main() -> u8 {
                     for r in wreqs {
                         let _ = why_sink.send(r.clone())
                     }
+                    let yreqs = nixgen.ui.take_contents_requests(mut s)
+                    for r in yreqs {
+                        let _ = contents_sink.send(r.clone())
+                    }
                     act
                 }},
             )
@@ -78,20 +88,25 @@ pub fn main() -> u8 {
             req_ch.close()
             cmp_ch.close()
             why_ch.close()
+            contents_ch.close()
             let _ = std.tasks.Task.join(move worker)
             let _ = std.tasks.Task.join(move compare_task)
             let _ = std.tasks.Task.join(move why_task)
+            let _ = std.tasks.Task.join(move contents_task)
         }
         std.sync.Sink.release(move inbox_sink)
         std.sync.Sink.release(move inbox_sink2)
         std.sync.Sink.release(move inbox_sink3)
+        std.sync.Sink.release(move inbox_sink4)
         std.sync.Sink.release(move req_sink)
         std.sync.Sink.release(move cmp_sink)
         std.sync.Sink.release(move why_sink)
+        std.sync.Sink.release(move contents_sink)
         let _ = std.sync.Channel.into_vec(move inbox)
         let _ = std.sync.Channel.into_vec(move req_ch)
         let _ = std.sync.Channel.into_vec(move cmp_ch)
         let _ = std.sync.Channel.into_vec(move why_ch)
+        let _ = std.sync.Channel.into_vec(move contents_ch)
         if status == 0 { 0 } else { 1 }
     }
 }

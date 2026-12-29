@@ -8,9 +8,9 @@
 and Home Manager generations. It is deliberately read-only: it never deletes generations, runs the
 garbage collector, switches profiles, edits Nix state, or requires root.
 
-It shows System and Home Manager generations plus Devenv environments with closure sizes, compares
-two closures, enumerates GC roots, explains dependency chains with =nix why-depends=, and supports
-fuzzy search over generations and Devenv projects.
+It shows System and Home Manager generations plus Devenv environments with closure sizes, browses
+closure package contents, compares two closures, enumerates GC roots, explains dependency chains
+with =nix why-depends=, and supports fuzzy search over generations, Devenv projects, and packages.
 
 * Features
 
@@ -22,6 +22,10 @@ fuzzy search over generations and Devenv projects.
   comparison, and why-depends like other tabs.
 - *Closure sizes* — loaded in the background through =nix path-info --json -r -s -S=; cached once
   per store path and shared across generations, tabs, and reloads.
+- *Closure contents* — press =o= on a generation to browse every store path in its closure, sorted
+  by closure size descending, with NAR size, package name, store path, and fuzzy package search.
+  Results are cached per root store path; press =w= on a package to run =nix why-depends= from the
+  selected generation to that package.
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
   newest when the newest is selected), or mark a generation with =Space= to compare it against the
   selected one. Differences come from =nix store diff-closures=, with added, removed, and changed
@@ -45,6 +49,7 @@ fuzzy search over generations and Devenv projects.
   root files as a side effect.
 - External commands are only read-only queries: =nix path-info=, =nix store diff-closures=, and
   =nix why-depends=. Arguments are passed directly as argv, never through a shell string.
+- Closure contents browser only reads =nix path-info= output; it never modifies store paths.
 - =nixgen= does not invoke =nix-env --delete-generations=, =nix-collect-garbage=, =nixos-rebuild=,
   =home-manager=, or any command requiring elevated privileges.
 
@@ -121,10 +126,27 @@ profile directories.
 | =Enter=         | Keep search filter (in search prompt) or compare              |
 | =Esc=           | Cancel prompt or clear active search filter                   |
 | =Space=         | Mark/unmark the selected generation for comparison            |
+| =o=             | Open closure contents browser for the selected generation     |
 | =c=             | Open comparison view                                          |
 | =w=             | Why-depends prompt for the selected generation                |
 | =R=             | Open GC roots view                                            |
 | =r=             | Reload generations, config, and sizes                         |
+| =q=             | Quit                                                          |
+
+** Closure contents view
+
+| Key             | Action                                                        |
+|-----------------+---------------------------------------------------------------|
+| =j= / =k=       | Move package selection                                        |
+| =Ctrl-D= / =Ctrl-U= | Half-page move                                            |
+| =g= =g= / =G=   | Top / bottom                                                  |
+| =Home= / =End=  | Top / bottom                                                  |
+| =/=             | Fuzzy search packages by name or store path                   |
+| =Enter=         | Keep package filter (in search prompt)                        |
+| =Esc=           | Cancel prompt, clear package filter, or return to list        |
+| =h= / =Left=    | Return to the generation list                                 |
+| =w=             | Why-depends from this generation to the selected package      |
+| =r=             | Retry or reload closure contents                              |
 | =q=             | Quit                                                          |
 
 ** Comparison view
@@ -206,18 +228,19 @@ this exact format; see =fixtures/config-hm-example.toml=.
 - Unreadable or dangling profile/root paths never panic; they are shown as errors, skipped, or
   labeled =dangling=.
 - Closure sizes are queried per unique generation store path. Large closures can take a few seconds;
-  pending cells show =…= until the background worker finishes.
+  pending cells show =…= until the background worker finishes. Closure contents are loaded on
+  demand in a separate background worker and cached per root path.
 - GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
   non-link state are not enumerated.
-- Search is fuzzy over the generation's displayed metadata (number, kind, date, markers, store
-  path), not over package contents.
+- Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path);
+  the closure contents view has its own fuzzy package search over names and store paths.
 
 * Project layout
 
 | File | Purpose |
 |------+---------|
-| =model.blood= | Pure model/parsing/matching: generations, sizes, diff lines, GC roots, why-output, fuzzy search, config TOML |
-| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, GC root walk, config file loading |
+| =model.blood= | Pure model/parsing/matching: generations, closure entries and sizes, diff lines, GC roots, why-output, fuzzy search, config TOML |
+| =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, closure entry parsing, GC root walk, config file loading |
 | =ui.blood= | TUI state, key handling, background worker entry points, Melange Dark rendering |
 | =main.blood= | TUI runtime, channels, scoped background workers |
 | =model_tests.blood=, =nix_tests.blood=, =ui_tests.blood= | Unit and UI tests |

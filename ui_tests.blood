@@ -780,3 +780,169 @@ test "devenv rows show loaded closure sizes" {
     assert app2.contains("2.5 GiB")
     assert !app2.contains("…")
 }
+
+priv fn sample_closure_entries() -> Vec<nixgen.model.ClosureEntry> {
+    let entries = Vec.with_capacity<nixgen.model.ClosureEntry>(2)
+    entries.push(nixgen.model.ClosureEntry {
+        path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.44"
+        name: "glibc-2.44"
+        closure_size: 2687566696u64
+        nar_size: 1073741824u64
+    })
+    entries.push(nixgen.model.ClosureEntry {
+        path: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0"
+        name: "other-1.0"
+        closure_size: 1048576u64
+        nar_size: 524288u64
+    })
+    entries
+}
+
+test "opens contents view, loads closure entries and caches them" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, true))
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        assert st.view is .Contents
+        assert st.contents.loading
+        assert st.contents.label == "System #603"
+        assert st.contents.store_path == "/nix/store/hash603-nixos-system"
+        let reqs = take_contents_requests(mut st)
+        assert reqs.len() == 1
+        assert reqs[0].id == st.contents.id
+        assert reqs[0].store_path == "/nix/store/hash603-nixos-system"
+        assert take_contents_requests(mut st).len() == 0
+        let app = tui.TestApp.new<Msg>(110, 22)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("Closure contents")
+        assert app.contains("System #603")
+        assert app.contains("Loading closure contents")
+        assert app.contains("CONTENTS")
+        let entries = sample_closure_entries()
+        let _ = update(mut st, Msg.ContentsLoaded { id: reqs[0].id, store_path: reqs[0].store_path.clone(), entries: entries.clone() })
+        assert !st.contents.loading
+        assert st.contents.entries.len() == 2
+        assert st.contents.matches.len() == 2
+        let app2 = tui.TestApp.new<Msg>(110, 22)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("CLOSURE")
+        assert app2.contains("NAR")
+        assert app2.contains("PACKAGE")
+        assert app2.contains("glibc-2.44")
+        assert app2.contains("other-1.0")
+        assert app2.contains("2.5 GiB")
+        assert app2.contains("1.0 GiB")
+        assert app2.contains("2 packages")
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+        let _ = handle_key(mut st, o, 0)
+        assert st.view is .Contents
+        assert !st.contents.loading
+        assert st.contents.entries.len() == 2
+        assert take_contents_requests(mut st).len() == 0
+    }
+}
+
+test "contents search, navigation and why-depends from package" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, true))
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        let reqs = take_contents_requests(mut st)
+        let _ = update(mut st, Msg.ContentsLoaded { id: reqs[0].id, store_path: reqs[0].store_path.clone(), entries: sample_closure_entries() })
+        let j: u32 = 'j'
+        let k: u32 = 'k'
+        let g: u32 = 'g'
+        let big_g: u32 = 'G'
+        let _ = handle_key(mut st, j, 0)
+        assert st.contents.selected == 1
+        let _ = handle_key(mut st, k, 0)
+        assert st.contents.selected == 0
+        let _ = handle_key(mut st, big_g, 0)
+        assert st.contents.selected == 1
+        let _ = handle_key(mut st, g, 0)
+        let _ = handle_key(mut st, g, 0)
+        assert st.contents.selected == 0
+        let slash: u32 = '/'
+        let _ = handle_key(mut st, slash, 0)
+        assert st.prompt_kind is .ContentsSearch
+        for c in "other".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        assert st.contents.query == "other"
+        assert st.contents.matches.len() == 1
+        let app = tui.TestApp.new<Msg>(110, 22)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("other-1.0")
+        assert app.contains("1/2 packages")
+        let enter = terminal.KEY_ENTER
+        let _ = handle_key(mut st, enter, 0)
+        assert st.mode is .Normal
+        assert st.contents.query == "other"
+        let esc = terminal.KEY_ESCAPE
+        let _ = handle_key(mut st, esc, 0)
+        assert st.contents.query == ""
+        assert st.contents.matches.len() == 2
+        assert st.view is .Contents
+        let _ = handle_key(mut st, slash, 0)
+        for c in "zzz".chars() {
+            let _ = handle_key(mut st, c, 0)
+        }
+        assert st.contents.matches.len() == 0
+        let app2 = tui.TestApp.new<Msg>(110, 22)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("No packages match")
+        let _ = handle_key(mut st, esc, 0)
+        assert st.contents.query == ""
+        assert st.contents.matches.len() == 2
+        let j2: u32 = 'j'
+        let _ = handle_key(mut st, j2, 0)
+        let w: u32 = 'w'
+        let _ = handle_key(mut st, w, 0)
+        assert st.view is .Why
+        assert st.why.back is .Contents
+        assert st.why.root_path == "/nix/store/hash603-nixos-system"
+        assert st.why.dependency == "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0"
+        assert st.why.label == "Contents other-1.0"
+        let wreqs = take_why_requests(mut st)
+        assert wreqs.len() == 1
+        assert wreqs[0].root_path == "/nix/store/hash603-nixos-system"
+        assert wreqs[0].dependency == "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-other-1.0"
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .Contents
+        let _ = handle_key(mut st, esc, 0)
+        assert st.view is .List
+    }
+}
+
+test "contents error shows message and retry, empty closure shows message" {
+    provide { std.sys.Host, nixgen.nix.NixBackend.Live } {
+        let st = State.new()
+        st.system.push(sample_generation(.System, 603, true, true))
+        let o: u32 = 'o'
+        let _ = handle_key(mut st, o, 0)
+        let reqs = take_contents_requests(mut st)
+        let _ = update(mut st, Msg.ContentsFailed { id: reqs[0].id, store_path: reqs[0].store_path.clone(), message: "nix path-info failed" })
+        assert !st.contents.loading
+        assert st.contents.error == "nix path-info failed"
+        let app = tui.TestApp.new<Msg>(100, 22)
+        app.draw { mut v => draw(mut st, mut v) }
+        assert app.contains("nix path-info failed")
+        assert app.contains("Press r to retry")
+        let r: u32 = 'r'
+        let _ = handle_key(mut st, r, 0)
+        let reqs2 = take_contents_requests(mut st)
+        assert reqs2.len() == 1
+        assert reqs2[0].id > reqs[0].id
+        assert st.contents.loading
+        let empty: Vec<nixgen.model.ClosureEntry> = Vec.new()
+        let _ = update(mut st, Msg.ContentsLoaded { id: reqs2[0].id, store_path: reqs2[0].store_path.clone(), entries: empty })
+        assert !st.contents.loading
+        let app2 = tui.TestApp.new<Msg>(100, 22)
+        app2.draw { mut v => draw(mut st, mut v) }
+        assert app2.contains("No packages in closure")
+    }
+}

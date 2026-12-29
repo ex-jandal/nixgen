@@ -9,6 +9,8 @@ pub enum Msg {
     CompareFailed { id: u64, message: str }
     WhyLoaded { id: u64, text: str }
     WhyFailed { id: u64, message: str }
+    ContentsLoaded { id: u64, store_path: str, entries: Vec<nixgen.model.ClosureEntry> }
+    ContentsFailed { id: u64, store_path: str, message: str }
 }
 
 @derive(Copy, Eq, Show)
@@ -17,6 +19,50 @@ pub enum View {
     Compare
     Roots
     Why
+    Contents
+}
+
+@derive(Eq, Show)
+pub struct ContentsRequest {
+    pub id: u64
+    pub store_path: str
+}
+
+@derive(Eq, Show)
+pub struct ContentsCacheEntry {
+    pub store_path: str
+    pub entries: Vec<nixgen.model.ClosureEntry>
+}
+
+@derive(Eq, Show)
+pub struct ContentsView {
+    pub id: u64
+    pub store_path: str
+    pub label: str
+    pub loading: bool
+    pub error: str
+    pub entries: Vec<nixgen.model.ClosureEntry>
+    pub matches: Vec<u64>
+    pub query: str
+    pub query_prev: str
+    pub selected: u64
+    pub scroll: u64
+}
+
+pub fn ContentsView.new() -> ContentsView {
+    ContentsView {
+        id: 0u64
+        store_path: ""
+        label: ""
+        loading: false
+        error: ""
+        entries: Vec.new<nixgen.model.ClosureEntry>()
+        matches: Vec.new<u64>()
+        query: ""
+        query_prev: ""
+        selected: 0u64
+        scroll: 0u64
+    }
 }
 
 @derive(Eq, Show)
@@ -108,6 +154,7 @@ pub enum PromptKind {
     None
     Why
     Search
+    ContentsSearch
 }
 
 /// Whole-screen state owned by the TUI loop.
@@ -149,6 +196,10 @@ pub struct State {
     pub why: WhyView
     pub why_seq: u64
     pub why_outbox: Vec<WhyRequest>
+    pub contents: ContentsView
+    pub contents_seq: u64
+    pub contents_outbox: Vec<ContentsRequest>
+    pub contents_cache: Vec<ContentsCacheEntry>
 }
 
 pub fn State.new() -> State {
@@ -190,6 +241,10 @@ pub fn State.new() -> State {
         why: WhyView.new()
         why_seq: 0u64
         why_outbox: Vec.new<WhyRequest>()
+        contents: ContentsView.new()
+        contents_seq: 0u64
+        contents_outbox: Vec.new<ContentsRequest>()
+        contents_cache: Vec.new<ContentsCacheEntry>()
     }
 }
 
@@ -239,6 +294,11 @@ pub fn take_compare_requests(mut s: State) -> Vec<CompareRequest> {
 /// Takes queued why-depends requests for the background why worker.
 pub fn take_why_requests(mut s: State) -> Vec<WhyRequest> {
     std.mem.take(mut s.why_outbox)
+}
+
+/// Takes queued closure-contents requests for the background contents worker.
+pub fn take_contents_requests(mut s: State) -> Vec<ContentsRequest> {
+    std.mem.take(mut s.contents_outbox)
 }
 
 priv fn load_roots() -> (Vec<nixgen.model.GcRoot>, str) needs { nixgen.nix.NixBackend } {
@@ -308,6 +368,7 @@ priv fn prompt_selected_root(mut s: State) {
 
 priv fn cancel_prompt(mut s: State) {
     let was_search = s.prompt_kind is .Search
+    let was_contents = s.prompt_kind is .ContentsSearch
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
@@ -318,12 +379,19 @@ priv fn cancel_prompt(mut s: State) {
         s.search = s.search_prev.clone()
         update_matches(mut s, false)
     }
+    if was_contents {
+        s.contents.query = s.contents.query_prev.clone()
+        recompute_contents_matches(mut s, true)
+    }
 }
 
 priv fn sync_prompt_edit(mut s: State) {
     if s.prompt_kind is .Search {
         s.search = s.input.trim().clone()
         update_matches(mut s, true)
+    } else if s.prompt_kind is .ContentsSearch {
+        s.contents.query = s.input.trim().clone()
+        recompute_contents_matches(mut s, true)
     }
 }
 
@@ -339,8 +407,13 @@ priv fn open_search(mut s: State) {
 }
 
 priv fn submit_search(mut s: State) {
-    s.search = s.input.trim().clone()
-    update_matches(mut s, false)
+    if s.prompt_kind is .ContentsSearch {
+        s.contents.query = s.input.trim().clone()
+        recompute_contents_matches(mut s, true)
+    } else {
+        s.search = s.input.trim().clone()
+        update_matches(mut s, false)
+    }
     s.mode = .Normal
     s.prompt_kind = .None
     s.input = ""
@@ -413,7 +486,7 @@ priv fn handle_insert_key(mut s: State, code: u32, mods: u8) -> tui.Action {
         return .Redraw
     }
     if code == terminal.KEY_ENTER {
-        if s.prompt_kind is .Search {
+        if s.prompt_kind is .Search || s.prompt_kind is .ContentsSearch {
             submit_search(mut s)
         } else {
             submit_prompt(mut s)
@@ -849,6 +922,7 @@ const K_W: u32 = 'w'
 const K_SHIFT_R: u32 = 'R'
 const K_SLASH: u32 = '/'
 const K_THREE: u32 = '3'
+const K_O: u32 = 'o'
 
 priv fn handle_compare_key(mut s: State, code: u32) -> tui.Action {
     if s.pending_g && code != K_G {
@@ -983,6 +1057,239 @@ priv fn handle_why_key(mut s: State, code: u32) -> tui.Action {
     .None
 }
 
+priv fn contents_cache_get(s: State, store_path: str) -> Option<Vec<nixgen.model.ClosureEntry>> {
+    for c in s.contents_cache {
+        if c.store_path == store_path { return .Some(c.entries.clone()) }
+    }
+    .None
+}
+
+priv fn contents_cache_put(mut s: State, store_path: str, entries: Vec<nixgen.model.ClosureEntry>) {
+    for i in 0..s.contents_cache.len() {
+        if s.contents_cache[i].store_path == store_path {
+            s.contents_cache[i].entries = entries.clone()
+            return
+        }
+    }
+    s.contents_cache.push(ContentsCacheEntry { store_path: store_path.clone(), entries: entries.clone() })
+}
+
+priv fn recompute_contents_matches(mut s: State, reset: bool) {
+    let query = s.contents.query.clone()
+    s.contents.matches = nixgen.model.search_closure_entries(query, s.contents.entries.view_of())
+    let n = s.contents.matches.len()
+    if reset || n == 0 {
+        s.contents.selected = 0u64
+        s.contents.scroll = 0u64
+    } else if s.contents.selected >= n {
+        s.contents.selected = n - 1
+    }
+}
+
+priv fn contents_entry_at(s: State, i: u64) -> nixgen.model.ClosureEntry {
+    let idx = if s.contents.matches.len() > i { s.contents.matches[i] } else { i }
+    if s.contents.entries.len() > idx { s.contents.entries[idx].clone() } else {
+        nixgen.model.ClosureEntry { path: "", name: "", closure_size: 0u64, nar_size: 0u64 }
+    }
+}
+
+priv fn open_contents(mut s: State) {
+    if s.selected >= active_len(s) {
+        s.status = "Select a generation first"
+        return
+    }
+    let g = active_generation(s, s.selected)
+    let label = if g.project.len() > 0 {
+        "${s.tab.label()} ${nixgen.model.basename(g.project)}"
+    } else {
+        "${s.tab.label()} #${g.number}"
+    }
+    s.contents_seq = s.contents_seq + 1
+    let id = s.contents_seq
+    let store_path = g.store_path.clone()
+    let cached = contents_cache_get(s, store_path)
+    s.contents = ContentsView {
+        id
+        store_path: store_path.clone()
+        label
+        loading: true
+        error: ""
+        entries: Vec.new<nixgen.model.ClosureEntry>()
+        matches: Vec.new<u64>()
+        query: ""
+        query_prev: ""
+        selected: 0u64
+        scroll: 0u64
+    }
+    match cached {
+        .Some(entries) => {
+            s.contents.loading = false
+            s.contents.entries = entries
+            recompute_contents_matches(mut s, true)
+        },
+        .None => {
+            s.contents_outbox.push(ContentsRequest { id, store_path: store_path.clone() })
+        },
+    }
+    s.view = .Contents
+    s.mode = .Normal
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn close_contents(mut s: State) {
+    s.view = .List
+    s.mode = .Normal
+    s.prompt_kind = .None
+    s.input = ""
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn retry_contents(mut s: State) {
+    if s.contents.store_path.len() == 0 { return }
+    let store_path = s.contents.store_path.clone()
+    match contents_cache_get(s, store_path) {
+        .Some(entries) => {
+            s.contents.loading = false
+            s.contents.error = ""
+            s.contents.entries = entries
+            recompute_contents_matches(mut s, false)
+        },
+        .None => {
+            s.contents_seq = s.contents_seq + 1
+            let id = s.contents_seq
+            s.contents.id = id
+            s.contents.loading = true
+            s.contents.error = ""
+            s.contents.entries.clear()
+            s.contents.matches.clear()
+            s.contents.selected = 0u64
+            s.contents.scroll = 0u64
+            s.contents_outbox.push(ContentsRequest { id, store_path: store_path.clone() })
+        },
+    }
+}
+
+priv fn open_contents_search(mut s: State) {
+    s.contents.query_prev = s.contents.query.clone()
+    s.prompt_kind = .ContentsSearch
+    s.prompt_root = ""
+    s.prompt_label = "Contents"
+    s.input = s.contents.query.clone()
+    s.mode = .Insert
+    s.pending_g = false
+    s.status = ""
+}
+
+priv fn clear_contents_search(mut s: State) {
+    if s.contents.query.len() == 0 { return }
+    s.contents.query = ""
+    s.contents.query_prev = ""
+    recompute_contents_matches(mut s, true)
+    s.status = ""
+}
+
+priv fn move_contents_down(mut s: State, amount: u64) {
+    let n = s.contents.matches.len()
+    if n == 0 { return }
+    let max = n - 1
+    let next = if amount > max { max } else { s.contents.selected + amount }
+    if next > max { s.contents.selected = max } else { s.contents.selected = next }
+}
+
+priv fn move_contents_up(mut s: State, amount: u64) {
+    if s.contents.selected <= amount { s.contents.selected = 0 } else { s.contents.selected = s.contents.selected - amount }
+}
+
+priv fn open_contents_why(mut s: State) {
+    let n = s.contents.matches.len()
+    if n == 0 || s.contents.selected >= n {
+        s.status = "No package selected"
+        return
+    }
+    let entry = contents_entry_at(s, s.contents.selected)
+    s.why_seq = s.why_seq + 1
+    let id = s.why_seq
+    let root_path = s.contents.store_path.clone()
+    let dependency = entry.path.clone()
+    s.why = WhyView {
+        id
+        back: .Contents
+        root_path: root_path.clone()
+        dependency: dependency.clone()
+        label: "Contents ${entry.name}"
+        loading: true
+        error: ""
+        lines: Vec.new<str>()
+        scroll: 0u64
+    }
+    s.why_outbox.push(WhyRequest { id, root_path, dependency })
+    s.view = .Why
+    s.pending_g = false
+    s.mode = .Normal
+    s.status = ""
+}
+
+priv fn handle_contents_key(mut s: State, code: u32) -> tui.Action {
+    if s.pending_g && code != K_G {
+        s.pending_g = false
+    }
+    if code == K_R {
+        retry_contents(mut s)
+        return .Redraw
+    }
+    if code == K_SLASH {
+        open_contents_search(mut s)
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE {
+        if s.contents.query.len() > 0 {
+            clear_contents_search(mut s)
+        } else {
+            close_contents(mut s)
+        }
+        return .Redraw
+    }
+    if code == K_H || code == terminal.KEY_LEFT {
+        close_contents(mut s)
+        return .Redraw
+    }
+    if code == K_J || code == terminal.KEY_DOWN {
+        move_contents_down(mut s, 1)
+        return .Redraw
+    }
+    if code == K_K || code == terminal.KEY_UP {
+        move_contents_up(mut s, 1)
+        return .Redraw
+    }
+    if code == K_G {
+        if s.pending_g {
+            s.pending_g = false
+            s.contents.selected = 0u64
+            s.contents.scroll = 0u64
+        } else {
+            s.pending_g = true
+        }
+        return .Redraw
+    }
+    if code == K_SHIFT_G || code == terminal.KEY_END {
+        let n = s.contents.matches.len()
+        if n > 0 { s.contents.selected = n - 1 }
+        return .Redraw
+    }
+    if code == terminal.KEY_HOME {
+        s.contents.selected = 0u64
+        s.contents.scroll = 0u64
+        return .Redraw
+    }
+    if code == K_W {
+        open_contents_why(mut s)
+        return .Redraw
+    }
+    .None
+}
+
 pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixgen.nix.NixBackend } {
     if s.mode is .Insert {
         return handle_insert_key(mut s, code, mods)
@@ -996,6 +1303,8 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_roots_down(mut s, half_page(s))
         } else if s.view is .Why {
             scroll_why_down(mut s, half_page(s))
+        } else if s.view is .Contents {
+            move_contents_down(mut s, half_page(s))
         } else {
             move_down(mut s, half_page(s))
         }
@@ -1009,6 +1318,8 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
             move_roots_up(mut s, half_page(s))
         } else if s.view is .Why {
             scroll_why_up(mut s, half_page(s))
+        } else if s.view is .Contents {
+            move_contents_up(mut s, half_page(s))
         } else {
             move_up(mut s, half_page(s))
         }
@@ -1026,6 +1337,9 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     }
     if s.view is .Why {
         return handle_why_key(mut s, code)
+    }
+    if s.view is .Contents {
+        return handle_contents_key(mut s, code)
     }
     if s.pending_g && code != K_G {
         s.pending_g = false
@@ -1095,6 +1409,10 @@ pub fn handle_key(mut s: State, code: u32, mods: u8) -> tui.Action needs { nixge
     }
     if code == K_R {
         reload(mut s)
+        return .Redraw
+    }
+    if code == K_O {
+        open_contents(mut s)
         return .Redraw
     }
     if code == K_SPACE {
@@ -1169,6 +1487,27 @@ pub fn update(mut s: State, move msg: Msg) -> tui.Action needs { nixgen.nix.NixB
                 s.why.loading = false
                 s.why.error = message
                 s.why.lines.clear()
+            }
+            .Redraw
+        },
+        .ContentsLoaded { id, store_path, entries } => {
+            contents_cache_put(mut s, store_path.clone(), entries.clone())
+            if id == s.contents.id && store_path == s.contents.store_path {
+                s.contents.loading = false
+                s.contents.error = ""
+                s.contents.entries = entries
+                recompute_contents_matches(mut s, false)
+            }
+            .Redraw
+        },
+        .ContentsFailed { id, store_path, message } => {
+            if id == s.contents.id && store_path == s.contents.store_path {
+                s.contents.loading = false
+                s.contents.error = message
+                s.contents.entries.clear()
+                s.contents.matches.clear()
+                s.contents.selected = 0u64
+                s.contents.scroll = 0u64
             }
             .Redraw
         },
@@ -1256,6 +1595,26 @@ pub fn why_worker(
     }
 }
 
+/// Background worker: runs closure-contents queries off the UI thread and wakes the UI.
+pub fn contents_worker(
+    req_ch: std.sync.Channel<ContentsRequest>,
+    out: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+) needs { std.sys.Process, terminal.TermWakeSys } {
+    loop {
+        let req = try { std.sync.Channel.recv(req_ch)? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        let msg: Msg = try {
+            let entries = nixgen.nix.fetch_closure_entries(req.store_path)?
+            Msg.ContentsLoaded { id: req.id, store_path: req.store_path.clone(), entries }
+        } catch {
+            nixgen.nix.NixError { message } => Msg.ContentsFailed { id: req.id, store_path: req.store_path.clone(), message },
+        }
+        if !send_msg(out, waker, move msg) { break }
+    }
+}
+
 priv fn size_label(s: State, path: str) -> str {
     match nixgen.model.SizeCache.get(s.cache, path) {
         .Some(bytes) => nixgen.model.format_size(bytes),
@@ -1273,7 +1632,7 @@ priv fn draw_titlebar(mut v: tui.View<Msg>, th: tui.Theme, hint: str) {
 }
 
 priv fn draw_prompt(mut v: tui.View<Msg>, s: State, th: tui.Theme) {
-    if s.prompt_kind is .Search {
+    if s.prompt_kind is .Search || s.prompt_kind is .ContentsSearch {
         v.row_keyed("search-prompt", width: .Fill, height: .fixed(1), background: th.overlay, padding: .x(1)) { v =>
             v.text(" / ", foreground: th.accent.foreground, bold: true)
             v.text(s.input, foreground: th.text.foreground)
@@ -1454,6 +1813,109 @@ priv fn draw_why(mut s: State, mut v: tui.View<Msg>) {
     }
 }
 
+priv fn draw_contents(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let prompt_h: u64 = if s.mode is .Insert { 1 } else { 0 }
+    let used = 8 + prompt_h
+    let list_h = if s.rows > used { s.rows - used } else { 1 }
+    let total = s.contents.entries.len()
+    let count = s.contents.matches.len()
+    if count == 0 {
+        s.contents.selected = 0u64
+        s.contents.scroll = 0u64
+    } else {
+        if s.contents.selected >= count { s.contents.selected = count - 1 }
+        if s.contents.selected < s.contents.scroll { s.contents.scroll = s.contents.selected }
+        if s.contents.selected >= s.contents.scroll + list_h { s.contents.scroll = s.contents.selected - list_h + 1 }
+        let max_scroll = if count <= list_h { 0u64 } else { count - list_h }
+        if s.contents.scroll > max_scroll { s.contents.scroll = max_scroll }
+    }
+    let pos = if count == 0 {
+        "0/0"
+    } else {
+        let top = if s.contents.scroll >= count { count - 1 } else { s.contents.scroll }
+        "${top + 1}/${count}"
+    }
+    let state_label = if s.contents.loading {
+        "loading"
+    } else if s.contents.error.len() > 0 {
+        "failed"
+    } else if s.contents.query.len() > 0 {
+        "${count}/${total} packages"
+    } else {
+        "${total} packages"
+    }
+    v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
+        draw_titlebar(mut v, th, "read-only · Esc back · / search · w why")
+        v.col_keyed("contents-panel", width: .Fill, height: .Fill, border: .Single, border_color: th.border, background: th.base, padding: .x(1)) { v =>
+            v.row_keyed("contents-heading", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("Closure contents", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+                v.text(s.contents.label, foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1))
+                if s.contents.query.len() > 0 {
+                    v.text("filter \"${s.contents.query}\" ", foreground: th.warn.foreground)
+                }
+            }
+            v.row_keyed("contents-root", width: .Fill, height: .fixed(1), gap: 1) { v =>
+                v.text("ROOT", width: .fixed(6), foreground: th.faint.foreground, bold: true)
+                v.text(s.contents.store_path, width: .Fill, foreground: th.quiet.foreground)
+            }
+            v.row_keyed("contents-columns", width: .Fill, height: .fixed(1), gap: 1, background: th.sunken) { v =>
+                v.text("", width: .fixed(1))
+                v.text("CLOSURE", width: .fixed(10), foreground: th.title.foreground, bold: true)
+                v.text("NAR", width: .fixed(10), foreground: th.title.foreground, bold: true)
+                v.text("PACKAGE", width: .fixed(34), foreground: th.title.foreground, bold: true)
+                v.text("STORE PATH", width: .Fill, foreground: th.title.foreground, bold: true)
+            }
+            v.divider(foreground: th.border, border: .Single)
+            if s.contents.error.len() > 0 {
+                v.text(" ${s.contents.error}", foreground: th.danger.foreground, wrap: true)
+                v.text(" Press r to retry, Esc to go back.", foreground: th.quiet.foreground, dim: true)
+            } else if s.contents.loading {
+                v.text(" Loading closure contents…", foreground: th.quiet.foreground)
+            } else if total == 0 {
+                v.text(" No packages in closure.", foreground: th.quiet.foreground)
+                v.text(" Press Esc to go back.", foreground: th.faint.foreground, dim: true)
+            } else if count == 0 {
+                v.text(" No packages match \"${s.contents.query}\".", foreground: th.warn.foreground)
+                v.text(" Press Esc to clear the filter.", foreground: th.faint.foreground, dim: true)
+            } else {
+                v.scroll("contents-list", tui.Scroll { width: .Fill, height: .Fill, offset_y: s.contents.scroll.to_u32(), scrollbar: true }) { v =>
+                    for i in 0..count {
+                        let e = contents_entry_at(s, i)
+                        let is_sel = i == s.contents.selected
+                        let row_bg = if is_sel { th.selected } else { th.base }
+                        let cursor = if is_sel { ">" } else { " " }
+                        let fg = if is_sel { th.text.foreground } else { th.quiet.foreground }
+                        let path_fg = if is_sel { th.text.foreground } else { th.faint.foreground }
+                        v.row_keyed("contents-row-${i}", width: .Fill, height: .fixed(1), gap: 1, background: row_bg) { v =>
+                            v.text(cursor, width: .fixed(1), foreground: th.accent.foreground)
+                            v.text(nixgen.model.format_size(e.closure_size), width: .fixed(10), foreground: fg)
+                            v.text(nixgen.model.format_size(e.nar_size), width: .fixed(10), foreground: fg)
+                            v.text(e.name, width: .fixed(34), foreground: fg, bold: is_sel)
+                            v.text(e.path, width: .Fill, foreground: path_fg)
+                        }
+                    }
+                }
+            }
+        }
+        if s.mode is .Insert {
+            draw_prompt(mut v, s, th)
+        }
+        v.row_keyed("modeline", width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.badge(" CONTENTS ", tui.Style { foreground: th.base, background: th.accent.foreground, bold: true })
+            v.text(" nixgen ", foreground: th.text.foreground, bold: true)
+            v.text("│", foreground: th.faint.foreground)
+            v.text(" ${s.contents.label} ", foreground: th.accent.foreground, attributes: th.accent.attributes)
+            if s.status.len() > 0 {
+                v.text(" ${s.status} ", foreground: th.quiet.foreground)
+            }
+            v.spacer(.Fill, .fixed(1))
+            v.text("${state_label}  ${pos} ", foreground: th.quiet.foreground)
+        }
+    }
+}
+
 priv fn draw_compare(mut s: State, mut v: tui.View<Msg>) {
     let th = v.theme()
     let list_h = compare_viewport(s.rows)
@@ -1573,6 +2035,10 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
         draw_why(mut s, mut v)
         return
     }
+    if s.view is .Contents {
+        draw_contents(mut s, mut v)
+        return
+    }
     let th = v.theme()
     let count = active_len(s)
     let banner_h: u64 = if s.size_error.len() > 0 { 2 } else { 0 }
@@ -1617,7 +2083,7 @@ pub fn draw(mut s: State, mut v: tui.View<Msg>) {
 
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         // Top title bar
-        draw_titlebar(mut v, th, "read-only · / search · c compare · R roots")
+        draw_titlebar(mut v, th, "read-only · / search · o contents · c compare · R roots")
 
         // System / Home / Devenv tab strip
         let tabs = Vec.with_capacity<tui.kit.TabItem>(3)

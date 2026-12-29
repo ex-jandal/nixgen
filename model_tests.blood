@@ -304,3 +304,27 @@ test "fuzzy search finds devenv project names" {
     assert Kind.label(.Devenv) == "Devenv"
     assert parse_generation_name(.Devenv, "system-1-link") == .None
 }
+
+test "closure package names strip hash prefix" {
+    assert package_name("/nix/store/4r0d1hm8458zz59xrh22ga2p0nkwvbpy-libunistring-1.4.2") == "libunistring-1.4.2"
+    assert package_name("/nix/store/short-name") == "short-name"
+    assert package_name("/tmp/not-a-store") == "not-a-store"
+}
+
+test "closure entries sort and fuzzy search" {
+    let entries: Vec<ClosureEntry> = [
+        ClosureEntry { path: "/nix/store/aaa-small-1.0", name: "small-1.0", closure_size: 100, nar_size: 100 },
+        ClosureEntry { path: "/nix/store/bbb-glibc-2.44", name: "glibc-2.44", closure_size: 900, nar_size: 500 },
+        ClosureEntry { path: "/nix/store/ccc-other-2.0", name: "other-2.0", closure_size: 400, nar_size: 50 },
+    ]
+    let hits = search_closure_entries("glibc", entries.view_of())
+    assert hits.len() == 1 && hits[0] == 1u64
+    let by_path = search_closure_entries("ccc-other", entries.view_of())
+    assert by_path.len() == 1 && by_path[0] == 2u64
+    assert search_closure_entries("", entries.view_of()).len() == 3
+    let sorted = entries.clone()
+    sort_closure_entries(mut sorted)
+    assert sorted[0].name == "glibc-2.44"
+    assert sorted[1].name == "other-2.0"
+    assert sorted[2].name == "small-1.0"
+}
