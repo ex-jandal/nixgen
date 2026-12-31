@@ -10,8 +10,8 @@
 Repository: [[https://github.com/ex-jandal/nixgen][github.com/ex-jandal/nixgen]]
 
 =nixgen= is a native desktop GUI and terminal UI written in [[https://github.com/grisetio/blood][Blood]]
-for exploring NixOS and Home Manager generations. The native GUI is the default entry point; run
-=nixgen --tui= for the terminal interface. Browsing, comparisons, overviews, GC-root inspection, and
+for exploring NixOS and Home Manager generations. The terminal UI is the default entry point; run
+=nixgen --gui= for the native desktop GUI. Browsing, comparisons, overviews, GC-root inspection, and
 dependency queries are read-only. Destructive cleanup actions exist only behind explicit full-screen
 previews and exact-word confirmations; nixgen never runs sudo or edits files outside those confirmed
 actions. It also has a Links tab for installed store flakes, configured registry flakes, and OS
@@ -54,7 +54,7 @@ yank-path actions (the terminal UI through OSC 52; the native GUI through the sy
 
 * Native GUI
 
-The default entry point opens a native desktop window. It has System, Home, Devenv, and Links tabs;
+Run =nixgen --gui= to open a native desktop window. It has System, Home, Devenv, and Links tabs;
 searchable generation lists; a Reload button; automatically background-loaded closure sizes;
 Mark and Compare for closure diffs; Overview for read-only System, Home Manager, and Devenv details;
 Why depends for a
@@ -96,13 +96,14 @@ Vim-style keys in the native GUI:
   requires typing the exact word shown in the preview.
 
 The GUI does not invoke Nix evaluation, fetch remote flakes, mutate the registry or symlinks, use
-sudo, or run a shell. Window open failures return a clear error suggesting =--tui=. On Linux, the
+sudo, or run a shell. Window open failures return a clear error suggesting running without =--gui=
+or using =--tui=. On Linux, the
 flake supplies the native window host's libraries through
 =blood-nix.packages.${system}.blood-ui= (Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig,
 and =wgpu-native= v29), and the Blood =ui= workspace packages needed on Linux are vendored under
 =pkg/= and listed in =workspace.blood=. Build through the flake or its dev shell to link a native
 window host; opening the window also requires a Vulkan driver on the machine. A build outside that
-environment is headless and reports the missing headers, while =nixgen --tui= remains available.
+environment is headless and reports the missing headers, while the terminal UI remains the default.
 
 * Features
 
@@ -232,7 +233,7 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
 - Linux or another Unix with Blood runtime support. Build through the flake or its dev shell to get
   the Linux graphics and text libraries plus the vendored Blood workspace packages for the native
   GUI, and run the binary on a machine with a Vulkan driver. The terminal UI has no such requirement
-  and is always available with =--tui=.
+  and is the default entry point (also selectable with =--tui=).
 - Nix installed and =nix= on =PATH= for closure sizes, comparisons, and why-depends.
 - The =nix-command= experimental feature enabled for those Nix subcommands. If disabled, =nixgen=
   stays usable for listing generations, fuzzy search, and GC roots, and shows the Nix error for
@@ -256,8 +257,8 @@ cd nixgen
 From the checkout (flake):
 
 #+begin_src sh
-nix run .#                 # open the native GUI
-nix run .# -- --tui        # run the terminal UI
+nix run .#                 # run the terminal UI
+nix run .# -- --gui        # open the native GUI
 nix build .#               # build ./result/bin/nixgen
 nix develop -c blood test nix_generation_explorer  # project tests with the pinned toolchain
 nix flake check            # build/lint/test check
@@ -266,8 +267,8 @@ nix flake check            # build/lint/test check
 Or run directly from GitHub without cloning:
 
 #+begin_src sh
-nix run github:ex-jandal/nixgen                 # open the native GUI
-nix run github:ex-jandal/nixgen -- --tui        # run the terminal UI
+nix run github:ex-jandal/nixgen                 # run the terminal UI
+nix run github:ex-jandal/nixgen -- --gui        # open the native GUI
 #+end_src
 
 Add the flake input and package to a NixOS/Home Manager configuration:
@@ -307,7 +308,7 @@ Enabling the module installs =nixgen= into =home.packages= and writes
 =$XDG_CONFIG_HOME/nixgen/config.toml= (normally =~/.config/nixgen/config.toml=) with the selected
 profile directories.
 
-* Terminal UI key bindings (run with =--tui=)
+* Terminal UI key bindings (default; also selectable with =--tui=)
 
 ** Generation list
 
@@ -587,7 +588,7 @@ this exact format; see =fixtures/config-hm-example.toml=.
 | =nix.blood= | Backend service and live layer: generation loading, Nix commands with direct argv, registry/link collection, GC root walk, overview collection, config file loading |
 | =ui.blood= | TUI state, key handling, background worker entry points, Melange Dark rendering |
 | =gui.blood= | Native desktop GUI state, screens, and reusable Nix backend calls |
-| =main.blood= | Entry point: default native GUI, =--tui= terminal UI, =--help=, CLI dispatch |
+| =main.blood= | Entry point: default terminal UI, =--gui= native GUI, =--tui= explicit terminal UI, =--help=, CLI dispatch |
 | =model_tests.blood=, =nix_tests.blood=, =ui_tests.blood=, =gui_tests.blood= | Unit and headless UI tests |
 | =fixtures/= | Real outputs from the host's Nix 2.35.6 and Home Manager-generated config examples |
 

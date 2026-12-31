@@ -130,11 +130,14 @@ pub fn main() -> u8 {
         nixgen.nix.NixBackend.Live
     } {
         let args = std.os.args()
+        let gui_mode = false
         let tui_mode = false
         let help = false
         let unknown = false
         for a in args {
-            if a == "--tui" {
+            if a == "--gui" {
+                gui_mode = true
+            } else if a == "--tui" {
                 tui_mode = true
             } else if a == "--help" || a == "-h" {
                 help = true
@@ -143,7 +146,15 @@ pub fn main() -> u8 {
             }
         }
         if unknown {
-            let msg = "nixgen: unknown option\nUsage: nixgen [--tui] [--help]\n"
+            let msg = "nixgen: unknown option\nUsage: nixgen [--gui|--tui] [--help]\n"
+            let bytes: [u8] = msg
+            let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bytes)?; true } catch {
+                std.sys.IoError { .. } => false,
+            }
+            return 2u8
+        }
+        if gui_mode && tui_mode {
+            let msg = "nixgen: conflicting options --gui and --tui\nUsage: nixgen [--gui|--tui] [--help]\n"
             let bytes: [u8] = msg
             let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bytes)?; true } catch {
                 std.sys.IoError { .. } => false,
@@ -151,14 +162,14 @@ pub fn main() -> u8 {
             return 2u8
         }
         if help {
-            let msg = "nixgen — Nix generation explorer (native GUI by default)\nUsage: nixgen [--tui] [--help]\n  --tui  use the terminal interface\n"
+            let msg = "nixgen — Nix generation explorer (terminal UI by default)\nUsage: nixgen [--gui|--tui] [--help]\n  --gui  use the native graphical interface\n  --tui  use the terminal interface (default)\n"
             let bytes: [u8] = msg
             let _ = try { std.sys.Stdio.write_out_or_broken_pipe(bytes)?; true } catch {
                 std.sys.IoError { .. } => false,
             }
             return 0u8
         }
-        if tui_mode {
+        if !gui_mode {
             return run_tui()
         }
     }
@@ -175,7 +186,7 @@ pub fn main() -> u8 {
     } {
         let code = nixgen.gui.run_gui()
         if code == 2u8 {
-            let msg = "nixgen: could not open a native window; run with --tui for the terminal interface\n"
+            let msg = "nixgen: could not open a native window; run without --gui (or with --tui) for the terminal interface\n"
             let bytes: [u8] = msg
             let _ = try {
                 std.sys.Stdio.write_err_bytes(bytes)?
