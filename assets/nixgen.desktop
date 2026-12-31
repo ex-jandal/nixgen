@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=nixgen
+GenericName=Nix Generation Explorer
+Comment=Explore NixOS and Home Manager generations and safely clean up
+Exec=nixgen
+TryExec=nixgen
+Icon=nixgen
+Terminal=false
+Categories=Utility;System;Settings;FileTools;
+Keywords=nix;nixos;generation;generations;home-manager;store;gc;cleanup;
+StartupNotify=true
+StartupWMClass=nixgen
