@@ -35,6 +35,9 @@ yank-path actions (the terminal UI through OSC 52; the native GUI through the sy
 #+CAPTION: Links tab with installed flakes, registry aliases, and OS symlinks
 [[./docs/screenshots/links.png]]
 
+#+CAPTION: Reclaim estimate with loaded closure sizes
+[[./docs/screenshots/reclaim.png]]
+
 * Terminal UI screenshots
 
 #+CAPTION: System generation table in the terminal UI
