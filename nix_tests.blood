@@ -96,12 +96,18 @@ test "cleanup argv builders use direct commands without shell" {
     assert opt[2] == "optimise"
 }
 
-test "registry list argv uses direct read-only nix command" {
-    let argv = registry_list_argv()
-    assert argv.len() == 3
+test "registry list argv uses local flake registry and direct read-only nix command" {
+    let argv = registry_list_argv("/tmp/registry.json")
+    assert argv.len() == 6
     assert argv[0] == "nix"
-    assert argv[1] == "registry"
-    assert argv[2] == "list"
+    assert argv[1] == "--option"
+    assert argv[2] == "flake-registry"
+    assert argv[3] == "/tmp/registry.json"
+    assert argv[4] == "registry"
+    assert argv[5] == "list"
+    let empty = registry_list_argv("")
+    assert empty.len() == 6 && empty[3] == ""
+    for a in argv { assert !a.contains("https://") && !a.contains("http://") }
 }
 
 

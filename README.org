@@ -139,9 +139,10 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
   are deleted by deleting their System generation instead.
 - *Other flakes and links* — press =4= or cycle to the Links tab. It shows installed flakes found
   as =/nix/store/*-source= directories containing =flake.nix= (using the flake's description when
-  present, otherwise the store basename), read-only registry flakes from =nix registry list=
-  (system, user, and global aliases with their target refs and
-  local path resolutions) followed by OS symlink entries for =/etc/nix/registry.json=,
+  present, otherwise the store basename), read-only registry flakes from a local-only
+  =nix registry list= call (system and user aliases, plus global aliases when Nix's cached
+  =flake-registry.json= exists, with their target refs and local path resolutions; nixgen never
+  downloads the remote flake registry) followed by OS symlink entries for =/etc/nix/registry.json=,
   =/etc/nix/nix.conf=, =/etc/static/nix/*=, =/run/current-system=, =/run/booted-system=, and the
   system profile link. Symlink rows show the direct target, resolved final path, and dangling
   status. Press =y= to yank the resolved path (or target/ref when unresolved).
@@ -164,7 +165,9 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
   --print-roots= is intentionally not used because it can remove stale root links and temporary
   root files as a side effect.
 - Query commands are read-only: =nix path-info=, =nix store diff-closures=, =nix why-depends=, and
-  =nix registry list=. Arguments are passed directly as argv, never through a shell string.
+  =nix registry list= (with the flake registry pointed at the local cache or disabled). Arguments
+  are passed directly as argv, never through a shell string. Opening nixgen never waits on the
+  remote flake-registry download when offline.
 - The Links tab only reads local flake sources in =/nix/store=, the registry listing, and OS
   symlinks; it does not evaluate Nix code, fetch remote flakes, or modify the registry or symlinks.
 - Destructive actions are only reachable through a full-screen preview that shows the target,

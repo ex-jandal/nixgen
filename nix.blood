@@ -26,13 +26,34 @@ pub service NixBackend default NixBackend.Live {
     fn run_cleanup(commands: Vec<Vec<str>>) -> str fails { NixError };
 }
 
-/// Exact argv for listing configured Nix flake registry aliases.
-pub fn registry_list_argv() -> Vec<str> {
-    let argv = Vec.with_capacity<str>(3)
+/// Exact argv for listing configured Nix flake registry aliases using a local
+/// flake-registry file (or empty to skip global aliases). Never passes the
+/// default `https://channels.nixos.org/flake-registry.json` URL, so startup
+/// does not block downloading it when offline.
+pub fn registry_list_argv(flake_registry: str) -> Vec<str> {
+    let argv = Vec.with_capacity<str>(6)
     argv.push("nix")
+    argv.push("--option")
+    argv.push("flake-registry")
+    argv.push(flake_registry.clone())
     argv.push("registry")
     argv.push("list")
     argv
+}
+
+priv fn local_flake_registry_source() -> str needs { std.sys.Env, std.sys.Fs } {
+    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    let base = if xdg.len() > 0 {
+        xdg.clone()
+    } else if home.len() > 0 {
+        "${home}/.cache"
+    } else {
+        ""
+    }
+    if base.len() == 0 { return "" }
+    let path = std.path.join(base, "nix/flake-registry.json")
+    if fs_exists(path) { path } else { "" }
 }
 
 /// Exact argv for the closure-size query. Arguments go straight to the process, never a shell.
@@ -1041,12 +1062,12 @@ priv fn collect_store_flakes(mut out: Vec<nixgen.model.LinkEntry>) needs { std.s
 }
 
 /// Reads installed store flakes, registry flakes, and OS symlink chains read-only.
-pub fn fetch_links() -> nixgen.model.LinksInfo needs { std.sys.Fs, std.sys.Process } {
+pub fn fetch_links() -> nixgen.model.LinksInfo needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let info = nixgen.model.LinksInfo.new()
     let store_entries = Vec.new<nixgen.model.LinkEntry>()
     collect_store_flakes(mut store_entries)
     for entry in store_entries { info.entries.push(entry.clone()) }
-    let registry_text = try { run_nix(registry_list_argv())? } catch {
+    let registry_text = try { run_nix(registry_list_argv(local_flake_registry_source()))? } catch {
         NixError { message } => {
             info.error = "nix registry list failed: ${message}"
             ""
