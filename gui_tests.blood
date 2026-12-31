@@ -358,6 +358,60 @@ test "scene key bindings route vim keys, gg, and search focus" {
     }
 }
 
+test "compare diff rows preserve marker semantics and colors" {
+    let added = diff_detail_row(nixgen.model.DiffLine { text: "foo 1.0 → 1.1", kind: .Added })
+    let removed = diff_detail_row(nixgen.model.DiffLine { text: "bar 1.0 → ∅", kind: .Removed })
+    let changed = diff_detail_row(nixgen.model.DiffLine { text: "baz 1.0 → 1.2", kind: .Changed })
+    assert added.kind is .DiffAdded && added.c1 == "+" && added.c2 == "foo 1.0 → 1.1"
+    assert removed.kind is .DiffRemoved && removed.c1 == "-" && removed.c2 == "bar 1.0 → ∅"
+    assert changed.kind is .DiffChanged && changed.c1 == "~" && changed.c2 == "baz 1.0 → 1.2"
+
+    let st = sample_state()
+    st.screen = .Detail
+    st.detail = DetailView {
+        title: "Compare #603 → #602"
+        rows: [added, removed, changed]
+        selected: 0u64
+        root_store: ""
+        enable_unit: false
+        error: ""
+    }
+    let scene = ui.Scene.open<Msg>(64, 954.0, 1034.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    assert scene.rect_of(ui.key("root").child("detail-list")) is .Some(_)
+}
+
+test "ctrl zoom shortcuts step and reset GUI scale" {
+    let st = sample_state()
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '=' }, mods: ui.Mods { ctrl: true } }, draw, on)
+        assert st.zoom_milli == 1250u64 && st.status == "Zoom 125%"
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '+' }, mods: ui.Mods { ctrl: true, shift: true } }, draw, on)
+        assert st.zoom_milli == 1500u64
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '-' }, mods: ui.Mods { ctrl: true } }, draw, on)
+        assert st.zoom_milli == 1250u64
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '0' }, mods: ui.Mods { ctrl: true } }, draw, on)
+        assert st.zoom_milli == 1000u64 && st.status == "Zoom 100%"
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '=' }, mods: ui.Mods { cmd: true } }, draw, on)
+        assert st.zoom_milli == 1250u64
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '0' }, mods: ui.Mods { cmd: true } }, draw, on)
+        assert st.zoom_milli == 1000u64
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '-' }, mods: ui.Mods { ctrl: true } }, draw, on)
+        assert st.zoom_milli == 750u64
+        let _ = on(mut st, .Key(.ZoomOut), ui.Cmds.new<Msg>())
+        assert st.zoom_milli == 750u64
+    }
+}
+
 test "main layout keeps status and hints below the fill list" {
     let st = sample_state()
     st.status = "layout status"

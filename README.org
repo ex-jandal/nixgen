@@ -32,14 +32,17 @@ tab/action rows, bordered tables with aligned column headers, a status line, and
 key-hint footer. Generation rows show cursor, number, date, closure size, flags, and store path
 (Devenv rows show project/date/size/store path); Links rows show type, scope, name, target/ref, and
 resolved; Reclaim rows show kind, generation, date, closure size, and store path; GC roots show
-kind, root, and target store path. Selected rows use the Melange selection background with amber
-cursors, and flags use the terminal UI's semantic colors. Mouse buttons, row clicks, and the scroll
-wheel still work, but every view can be driven from the keyboard.
+kind, root, and target store path. Compare rows color added closures green, removed closures red,
+and changed closures amber. Selected rows use the Melange selection background with amber cursors,
+and flags use the terminal UI's semantic colors. Mouse buttons, row clicks, and the scroll wheel
+still work, but every view can be driven from the keyboard.
 
 Vim-style keys in the native GUI:
 
 - =j=/=k= or =Down=/=Up= move the selection or scroll; =gg= and =G= (also =Home=/=End=) jump to the
   top and bottom; =Ctrl-D=/=Ctrl-U= move half a page and =PageDown=/=PageUp= move a full page.
+- =Ctrl-= / Ctrl-+= zoom the GUI in, =Ctrl--= zooms out, and =Ctrl-0= resets to 100%. Layout
+  reflows at the new scale while the window keeps its current size.
 - =h=/=l= or =Left=/=Right= cycle tabs on the main screen; =1=–=4= select System, Home, Devenv, and
   Links directly. In detail, reclaim, and help views, =h= or =Left= goes back.
 - =/= focuses the active search or detail filter; =Enter= applies/blurs it and =Esc= clears it.

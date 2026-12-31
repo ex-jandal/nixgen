@@ -115,6 +115,9 @@ pub enum KeyAction {
     Optimise
     Reload
     LoadSizes
+    ZoomIn
+    ZoomOut
+    ZoomReset
     Help
     Quit
 }
@@ -266,6 +269,9 @@ pub enum DetailRowKind {
     Meta
     File
     GcRoot
+    DiffAdded
+    DiffRemoved
+    DiffChanged
 }
 
 @derive(Eq, Show)
@@ -376,6 +382,7 @@ pub struct State {
     pub size_total: u64 = 0u64
     pub size_errors: u64 = 0u64
     pub size_error: str = ""
+    pub zoom_milli: u64 = 1000u64
 }
 
 pub fn State.new() -> State { State {} }
@@ -797,6 +804,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  j/k or Up/Down     move selection / scroll")
     lines.push("  gg / G             jump to top / bottom (Home / End also work)")
     lines.push("  Ctrl-D / Ctrl-U    half-page down / up (PageDown / PageUp full page)")
+    lines.push("  Ctrl-= / Ctrl-+    zoom GUI in; Ctrl-- zooms out; Ctrl-0 resets 100%")
     lines.push("  h/l or Left/Right  previous / next tab on main; h/Left goes back elsewhere")
     lines.push("  1 2 3 4            System, Home, Devenv, Links tabs")
     lines.push("  /                  focus search or detail filter; Enter applies, Esc clears")
@@ -1225,6 +1233,20 @@ priv fn reload_detail(mut s: State) needs { nixgen.nix.NixBackend } {
     }
 }
 
+priv fn diff_detail_row(d: nixgen.model.DiffLine) -> DetailRow {
+    let mark = nixgen.model.DiffLine.marker(d)
+    let dr = DetailRow.new("${mark} ${d.text}")
+    dr.heading = false
+    dr.kind = match d.kind {
+        .Added => .DiffAdded
+        .Removed => .DiffRemoved
+        .Changed => .DiffChanged
+    }
+    dr.c1 = mark
+    dr.c2 = d.text.clone()
+    dr
+}
+
 priv fn open_compare(mut s: State) needs { nixgen.nix.NixBackend } {
     let marked = marked_index(s)
     let count = active_len(s)
@@ -1260,9 +1282,7 @@ priv fn open_compare(mut s: State) needs { nixgen.nix.NixBackend } {
                 .None => ()
             }
             for d in lines {
-                let dr = DetailRow.new("${nixgen.model.DiffLine.marker(d)} ${d.text}")
-                dr.heading = false
-                rows.push(dr)
+                rows.push(diff_detail_row(d))
             }
             let title = "Compare #${from_number} → #${to_number}  (${from_date} → ${to_date})"
             open_detail(mut s, title, rows, "", false, .Plain, "")
@@ -1677,6 +1697,20 @@ priv fn bind_keys(s: State, mut v: ui.View<Msg>) {
     bind_char_key(mut v, 'd', ui.Mods { ctrl: true }, .HalfDown)
     bind_char_key(mut v, 'u', ui.Mods { cmd: true }, .HalfUp)
     bind_char_key(mut v, 'u', ui.Mods { ctrl: true }, .HalfUp)
+    bind_char_key(mut v, '=', ui.Mods { cmd: true }, .ZoomIn)
+    bind_char_key(mut v, '=', ui.Mods { cmd: true, shift: true }, .ZoomIn)
+    bind_char_key(mut v, '=', ui.Mods { ctrl: true }, .ZoomIn)
+    bind_char_key(mut v, '=', ui.Mods { ctrl: true, shift: true }, .ZoomIn)
+    bind_char_key(mut v, '+', ui.Mods { cmd: true }, .ZoomIn)
+    bind_char_key(mut v, '+', ui.Mods { cmd: true, shift: true }, .ZoomIn)
+    bind_char_key(mut v, '+', ui.Mods { ctrl: true }, .ZoomIn)
+    bind_char_key(mut v, '+', ui.Mods { ctrl: true, shift: true }, .ZoomIn)
+    bind_char_key(mut v, '-', ui.Mods { cmd: true }, .ZoomOut)
+    bind_char_key(mut v, '-', ui.Mods { ctrl: true }, .ZoomOut)
+    bind_char_key(mut v, '_', ui.Mods { cmd: true, shift: true }, .ZoomOut)
+    bind_char_key(mut v, '_', ui.Mods { ctrl: true, shift: true }, .ZoomOut)
+    bind_char_key(mut v, '0', ui.Mods { cmd: true }, .ZoomReset)
+    bind_char_key(mut v, '0', ui.Mods { ctrl: true }, .ZoomReset)
     match s.screen {
         .Main => {
             v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Key(.PrevTab))
@@ -1792,7 +1826,7 @@ priv fn draw_status(s: State, mut v: ui.View<Msg>, t: Palette) {
 priv fn hint_text(s: State) -> str {
     match s.screen {
         .Main => if s.tab is .Links { "j/k move  gg/G ends  h/l 1-4 tabs  r reload  ? help  q quit" } else { "j/k move  gg/G ends  ^D/^U page  / search  1-4 tabs  Space mark  ? help  q quit" },
-        .Detail => "j/k move  gg/G ends  ^D/^U page  / filter  Enter unit  w why  r reload  h/Esc back  ? help",
+        .Detail => "j/k move  gg/G ends  ^D/^U page  / filter  Enter unit  w why  r reload  h/Esc back  Ctrl± zoom  ? help",
         .Reclaim => "j/k move  gg/G ends  d delete  D delete old  c GC  p optimise  s sizes  r reload  Esc/h back",
         .Help => "j/k scroll  gg/G ends  ^D/^U page  Esc/h/? close  q quit",
         .Confirm => "Type the exact word · Enter or Run submits · Esc cancels",
@@ -2220,6 +2254,13 @@ priv fn draw_detail(s: State, mut v: ui.View<Msg>, t: Palette) {
                                 .File => {
                                     table_cell(mut v, "path", r.c1, .Fixed { pt: 340.0 }, ROW_H, fg, clip_style)
                                     table_cell(mut v, "detail", r.c3, .Fill, ROW_H, faint, clip_style)
+                                }
+                                .DiffAdded | .DiffRemoved | .DiffChanged => {
+                                    let diff_color = if r.kind is .DiffAdded { t.ok } else if r.kind is .DiffRemoved { t.danger } else { t.warn }
+                                    let diff_marker = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(diff_color) })
+                                    let diff_text = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(diff_color) })
+                                    table_cell(mut v, "marker", r.c1, .Fixed { pt: 18.0 }, ROW_H, diff_marker, clip_style)
+                                    table_cell(mut v, "text", r.c2, .Fill, ROW_H, diff_text, clip_style)
                                 }
                                 .Plain => {
                                     table_cell(mut v, "text", r.text, .Fill, ROW_H, fg, clip_style)
@@ -2901,6 +2942,18 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                         return start_size_load(mut s, move cmds)
                     }
                 }
+                .ZoomIn => {
+                    s.zoom_milli = next_zoom_in(s.zoom_milli)
+                    s.status = "Zoom ${s.zoom_milli / 10u64}%"
+                }
+                .ZoomOut => {
+                    s.zoom_milli = next_zoom_out(s.zoom_milli)
+                    s.status = "Zoom ${s.zoom_milli / 10u64}%"
+                }
+                .ZoomReset => {
+                    s.zoom_milli = 1000u64
+                    s.status = "Zoom 100%"
+                }
                 .Help => {
                     if s.screen is .Main || s.screen is .Detail || s.screen is .Reclaim || s.screen is .Help {
                         open_help(mut s)
@@ -2915,7 +2968,78 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     move cmds
 }
 
+priv fn next_zoom_in(cur: u64) -> u64 {
+    if cur < 1000u64 { 1000u64 }
+    else if cur < 1250u64 { 1250u64 }
+    else if cur < 1500u64 { 1500u64 }
+    else { 1600u64 }
+}
+
+priv fn next_zoom_out(cur: u64) -> u64 {
+    if cur > 1500u64 { 1500u64 }
+    else if cur > 1250u64 { 1250u64 }
+    else if cur > 1000u64 { 1000u64 }
+    else { 750u64 }
+}
+
+priv fn apply_zoom(
+    mut sh: ui.Window,
+    mut w: ui.Scene<Msg>,
+    mut s: State,
+    handle: u64,
+    old: u64,
+    target: u64,
+) -> u64 needs { nixgen.nix.NixBackend, ui.WindowHost } {
+    if old == target { return old }
+    let vp = w.vp()
+    if ui.WindowHost.set_ui_scale(handle, target) != 1u64 {
+        s.zoom_milli = old
+        s.status = "Zoom is not supported by this window host"
+        return old
+    }
+    let ratio = old.to_f32() / target.to_f32()
+    let nw = (vp.w * ratio + 0.5).to_u64()
+    let nh = (vp.h * ratio + 0.5).to_u64()
+    let lw = if nw < 10u64 { 10u64 } else if nw > 16384u64 { 16384u64 } else { nw }
+    let lh = if nh < 10u64 { 10u64 } else if nh > 16384u64 { 16384u64 } else { nh }
+    sh.set_logical_size(lw.to_u32(), lh.to_u32())
+    w.input_with(mut s, ui.Input.Resize { width: lw.to_f32(), height: lh.to_f32() }, draw, on)
+    s.status = "Zoom ${target / 10u64}%"
+    w.invalidate()
+    target
+}
+
 pub fn run_gui() -> u8 needs { nixgen.nix.NixBackend, ui.WindowHost } {
+    let w0 = 1280.0
+    let h0 = 820.0
+    let sh = ui.Window.open(w0, h0, "nixgen", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    let handle = sh.host_handle()
+    let w = ui.Scene.new<Msg>(w0, h0)
     let state = initial_state()
-    ui.run("nixgen", 1280.0, 820.0, state, draw, on)
+    let applied_zoom = 1000u64
+    let ev = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText {}
+    let init_kind = w.step_host_with(state, mut sh, draw)
+    if !(init_kind is .Idle) {
+        let _ = sh.present(mut w, init_kind, w.wants_frame())
+    }
+    let open = true
+    while open && !w.quit {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+        open = sh.poll_inputs_with(16u64, mut into, mut w, mut state, text, draw, on)
+        if state.zoom_milli != applied_zoom {
+            let target = state.zoom_milli
+            let now = apply_zoom(mut sh, mut w, mut state, handle, applied_zoom, target)
+            applied_zoom = now
+        }
+        if open && !w.quit {
+            let kind = w.step_host_with(state, mut sh, draw)
+            if !(kind is .Idle) || sh.has_pending_submit() {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+        }
+    }
+    sh.close()
+    0u8
 }
