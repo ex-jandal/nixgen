@@ -2,6 +2,9 @@
 #+author: ex-jandal
 #+startup: overview
 
+#+CAPTION: nixgen logo
+[[./assets/nixgen-128.png]]
+
 * Overview
 
 Repository: [[https://github.com/ex-jandal/nixgen][github.com/ex-jandal/nixgen]]
@@ -20,6 +23,17 @@ chains with =nix why-depends=, supports fuzzy search over generations and Devenv
 read-only System, Home Manager, and Devenv overviews, systemd unit detail views, help, and safe
 cleanup actions. Both interfaces support overview filtering and Vim-style key bindings; the
 terminal UI additionally supports yank-path actions through OSC 52.
+
+* Screenshots
+
+#+CAPTION: System generation table in the native GUI
+[[./docs/screenshots/generations.png]]
+
+#+CAPTION: Semantic coloring in the closure comparison view
+[[./docs/screenshots/compare.png]]
+
+#+CAPTION: Links tab with installed flakes, registry aliases, and OS symlinks
+[[./docs/screenshots/links.png]]
 
 * Native GUI
 
@@ -244,6 +258,9 @@ Add the flake input and package to a NixOS/Home Manager configuration:
   # ...
 }
 #+end_src
+
+The package installs =nixgen.desktop= and hicolor icons (scalable SVG plus 128, 256, and 512 px
+PNGs), so after installing it nixgen appears in desktop application launchers.
 
 * Home Manager module
 

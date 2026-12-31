@@ -24,6 +24,18 @@
         doLint = true;
         extraTestFlags = ["nix_generation_explorer"];
         buildInputs = [blood-nix.packages.${system}.blood-ui];
+        postInstall = ''
+          install -Dm644 ${./assets/nixgen.desktop} "$out/share/applications/nixgen.desktop"
+          install -Dm644 ${./assets/nixgen.svg} "$out/share/icons/hicolor/scalable/apps/nixgen.svg"
+          install -Dm644 ${./assets/nixgen-512.png} "$out/share/icons/hicolor/512x512/apps/nixgen.png"
+          install -Dm644 ${./assets/nixgen-256.png} "$out/share/icons/hicolor/256x256/apps/nixgen.png"
+          install -Dm644 ${./assets/nixgen-128.png} "$out/share/icons/hicolor/128x128/apps/nixgen.png"
+        '';
+        meta = {
+          description = "Native GUI and terminal UI for exploring Nix generations and safe cleanup";
+          homepage = "https://github.com/ex-jandal/nixgen";
+          mainProgram = "nixgen";
+        };
       };
     });
 
