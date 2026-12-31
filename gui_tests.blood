@@ -151,3 +151,235 @@ test "why prompt input and detail row selection update state" {
         assert has_selected_path(st)
     }
 }
+
+priv fn many_state(count: u64) -> State {
+    let s = State.new()
+    for i in 0..count {
+        let num = count - i
+        s.system.push(sample_generation(.System, num, i == 0, false))
+    }
+    s
+}
+
+test "vim navigation scrolls generation list and tab keys cycle" {
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let st = many_state(30)
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.selected == 1
+        let _ = on(mut st, .Key(.GPrefix), ui.Cmds.new<Msg>())
+        assert st.pending_g
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert !st.pending_g && st.selected == 2
+        let _ = on(mut st, .Key(.Bottom), ui.Cmds.new<Msg>())
+        assert st.selected == 29
+        assert st.scroll_top == 16
+        let _ = on(mut st, .Key(.PageUp), ui.Cmds.new<Msg>())
+        assert st.selected == 16
+        let _ = on(mut st, .Key(.Top), ui.Cmds.new<Msg>())
+        assert st.selected == 0 && st.scroll_top == 0
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        let _ = on(mut st, .Key(.GPrefix), ui.Cmds.new<Msg>())
+        let _ = on(mut st, .Key(.GPrefix), ui.Cmds.new<Msg>())
+        assert st.selected == 0 && !st.pending_g
+        let _ = on(mut st, .Key(.TabLinks), ui.Cmds.new<Msg>())
+        assert st.tab is .Links && st.screen is .Main && st.selected == 0
+        let _ = on(mut st, .Key(.PrevTab), ui.Cmds.new<Msg>())
+        assert st.tab is .Devenv
+        let _ = on(mut st, .Key(.NextTab), ui.Cmds.new<Msg>())
+        assert st.tab is .Links
+        let _ = on(mut st, .Key(.TabHome), ui.Cmds.new<Msg>())
+        assert st.tab is .Home
+    }
+}
+
+test "detail vim keys skip headings and notes and filter rows" {
+    let st = State.new()
+    st.screen = .Detail
+    st.detail = DetailView {
+        title: "Overview"
+        rows: [
+            DetailRow { text: "Heading", path: "", service: "", heading: true },
+            DetailRow { text: "Note", path: "", service: "", heading: false, note: true },
+            DetailRow { text: "sshd", path: "/nix/store/sshd", service: "sshd.service", heading: false },
+            DetailRow { text: "bash", path: "/nix/store/bash", service: "", heading: false },
+        ]
+        selected: 0u64
+        root_store: "/nix/store/system"
+        enable_unit: true
+        error: ""
+    }
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let _ = on(mut st, .SelectDetail(0), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 0u64
+        let _ = on(mut st, .SelectDetail(1), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 0u64
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 2 && has_selected_service(st)
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 3 && has_selected_path(st) && !has_selected_service(st)
+        let _ = on(mut st, .Key(.Top), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 2
+        let _ = on(mut st, .DetailSearchChanged("sshd"), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 2
+        assert detail_visible_rows(st).len() == 2
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 2
+        let _ = on(mut st, .Key(.Escape), ui.Cmds.new<Msg>())
+        assert st.screen is .Detail && st.detail.query.len() == 0
+        assert st.detail.selected == 2
+        assert detail_leaves(st).len() == 2
+        let _ = on(mut st, .DetailSearchChanged("no-match"), ui.Cmds.new<Msg>())
+        assert detail_leaves(st).len() == 0
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.detail.selected == 0
+        let _ = on(mut st, .Key(.Escape), ui.Cmds.new<Msg>())
+        assert st.screen is .Detail && st.detail.selected == 2
+        let _ = on(mut st, .Key(.Escape), ui.Cmds.new<Msg>())
+        assert st.screen is .Main
+    }
+}
+
+test "reclaim screen draws, queues sizes, confirms delete, and cancels back" {
+    let st = sample_state()
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let cmds = ui.Cmds.new<Msg>()
+        let out = on(mut st, .Reclaim, move cmds)
+        assert out.len() == 1u64
+        assert st.screen is .Reclaim
+        assert st.size_total == 3 && st.size_queue.len() == 3
+        assert reclaim_len(st) == 1
+    }
+    let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    let .Some(rc_list) = scene.rect_of(ui.key("root").child("reclaim-list")) else { assert false; return }
+    let .Some(rc_actions) = scene.rect_of(ui.key("root").child("reclaim-actions")) else { assert false; return }
+    let .Some(rc_hints) = scene.rect_of(ui.key("root").child("hints")) else { assert false; return }
+    assert rc_list.y + rc_list.h <= rc_actions.y + 0.5
+    assert rc_actions.y + rc_actions.h <= rc_hints.y + 0.5
+    assert rc_hints.y + rc_hints.h <= 820.0 + 0.5
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.reclaim_selected == 0
+        let _ = on(mut st, .Key(.Delete), ui.Cmds.new<Msg>())
+        assert st.screen is .Confirm && st.confirm_back is .Reclaim
+        assert st.confirm.word == "DELETE"
+        let _ = on(mut st, .CancelModal, ui.Cmds.new<Msg>())
+        assert st.screen is .Reclaim
+        let _ = on(mut st, .Key(.Back), ui.Cmds.new<Msg>())
+        assert st.screen is .Main
+    }
+}
+
+test "help screen scrolls and returns to previous screen" {
+    let st = sample_state()
+    st.screen = .Detail
+    st.detail = DetailView {
+        title: "Overview"
+        rows: [DetailRow.new("row")]
+        selected: 0u64
+        root_store: "/nix/store/system"
+        enable_unit: false
+        error: ""
+    }
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let _ = on(mut st, .Help, ui.Cmds.new<Msg>())
+        assert st.screen is .Help
+    }
+    let hscene = ui.Scene.open<Msg>(64, 954.0, 1034.0)
+    hscene.prefer(.Instant)
+    let hshell = ui.Window.headless(.Dark)
+    let _ = hscene.step_with(st, mut hshell, ui.OutlineText {}, draw)
+    let .Some(help_list) = hscene.rect_of(ui.key("root").child("help-list")) else { assert false; return }
+    let .Some(help_hints) = hscene.rect_of(ui.key("root").child("hints")) else { assert false; return }
+    assert help_list.y + help_list.h <= help_hints.y + 0.5
+    assert help_hints.y + help_hints.h <= 1034.0 + 0.5
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let _ = on(mut st, .Key(.Down), ui.Cmds.new<Msg>())
+        assert st.help_scroll == 1
+        let _ = on(mut st, .Key(.Bottom), ui.Cmds.new<Msg>())
+        assert st.help_scroll > 0
+        let _ = on(mut st, .Key(.Top), ui.Cmds.new<Msg>())
+        assert st.help_scroll == 0
+        let _ = on(mut st, .Key(.Escape), ui.Cmds.new<Msg>())
+        assert st.screen is .Detail
+    }
+    let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    assert scene.rect_of(ui.key("root").child("detail-list")) is .Some(_)
+}
+
+test "scene key bindings route vim keys, gg, and search focus" {
+    let st = many_state(4)
+    provide {
+        std.sys.Host
+        nixgen.nix.NixBackend.Live
+    } {
+        let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: 'j' }, mods: ui.Mods {} }, draw, on)
+        assert st.selected == 1
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: 'G' }, mods: ui.Mods { shift: true } }, draw, on)
+        assert st.selected == 3
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: 'g' }, mods: ui.Mods {} }, draw, on)
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: 'g' }, mods: ui.Mods {} }, draw, on)
+        assert st.selected == 0 && !st.pending_g
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '/' }, mods: ui.Mods {} }, draw, on)
+        assert st.search_focused
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: '2' }, mods: ui.Mods {} }, draw, on)
+        assert st.search == "2" && st.selected == 0 && st.screen is .Main
+        scene.input_with(mut st, ui.Input.Key { key: .Enter, mods: ui.Mods {} }, draw, on)
+        assert !st.search_focused && st.screen is .Main
+        scene.input_with(mut st, ui.Input.Key { key: .Char { ch: 'j' }, mods: ui.Mods {} }, draw, on)
+        assert st.selected == 1
+    }
+}
+
+test "main layout keeps status and hints below the fill list" {
+    let st = sample_state()
+    st.status = "layout status"
+    let scene = ui.Scene.open<Msg>(64, 1280.0, 820.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(st, mut shell, ui.OutlineText {}, draw)
+    let .Some(list_r) = scene.rect_of(ui.key("root").child("gen-list")) else { assert false; return }
+    let .Some(status_r) = scene.rect_of(ui.key("root").child("status")) else { assert false; return }
+    let .Some(hints_r) = scene.rect_of(ui.key("root").child("hints")) else { assert false; return }
+    assert list_r.y + list_r.h <= status_r.y + 0.5
+    assert status_r.y + status_r.h <= hints_r.y + 0.5
+    assert hints_r.y + hints_r.h <= 820.0 + 0.5
+
+    let scene2 = ui.Scene.open<Msg>(64, 1912.0, 1034.0)
+    scene2.prefer(.Instant)
+    let shell2 = ui.Window.headless(.Dark)
+    let _ = scene2.step_with(st, mut shell2, ui.OutlineText {}, draw)
+    let .Some(list_r2) = scene2.rect_of(ui.key("root").child("gen-list")) else { assert false; return }
+    let .Some(status_r2) = scene2.rect_of(ui.key("root").child("status")) else { assert false; return }
+    let .Some(hints_r2) = scene2.rect_of(ui.key("root").child("hints")) else { assert false; return }
+    assert list_r2.y + list_r2.h <= status_r2.y + 0.5
+    assert status_r2.y + status_r2.h <= hints_r2.y + 0.5
+    assert hints_r2.y + hints_r2.h <= 1034.0 + 0.5
+}

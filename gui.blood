@@ -1,5 +1,58 @@
 namespace nixgen.gui
 
+priv const LIST_ROWS: u64 = 14u64
+priv const LIST_RENDER: u64 = 40u64
+priv const ROW_H: f32 = 26.0
+priv const HEADER_H: f32 = 26.0
+priv const HALF_ROWS: u64 = 7u64
+priv const PAGE_ROWS: u64 = 13u64
+priv const CELL_GAP: f32 = 6.0
+priv const COL_CURSOR: f32 = 14.0
+priv const COL_NUM: f32 = 42.0
+priv const COL_DATE: f32 = 132.0
+priv const COL_SIZE: f32 = 72.0
+priv const COL_FLAGS: f32 = 170.0
+priv const COL_PROJECT: f32 = 250.0
+priv const COL_LINK_TYPE: f32 = 76.0
+priv const COL_LINK_SCOPE: f32 = 76.0
+priv const COL_LINK_NAME: f32 = 180.0
+priv const COL_LINK_TARGET: f32 = 220.0
+priv const COL_ROOT_KIND: f32 = 90.0
+priv const COL_ROOT_PATH: f32 = 320.0
+
+/// Melange Dark semantic palette matching the terminal UI (`ui.melange_theme`).
+priv struct Palette {
+    bg: ui.Color
+    surface: ui.Color
+    selected: ui.Color
+    border: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    subtle: ui.Color
+    accent: ui.Color
+    ok: ui.Color
+    warn: ui.Color
+    danger: ui.Color
+    link: ui.Color
+}
+
+priv fn melange() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x292522u32, 1.0)
+        surface: ui.Color.from_rgb(0x34302Cu32, 1.0)
+        selected: ui.Color.from_rgb(0x403A36u32, 1.0)
+        border: ui.Color.from_rgb(0x867462u32, 1.0)
+        text: ui.Color.from_rgb(0xECE1D7u32, 1.0)
+        muted: ui.Color.from_rgb(0xC1A78Eu32, 1.0)
+        subtle: ui.Color.from_rgb(0x867462u32, 1.0)
+        accent: ui.Color.from_rgb(0xE49B5Du32, 1.0)
+        ok: ui.Color.from_rgb(0x85B695u32, 1.0)
+        warn: ui.Color.from_rgb(0xEBC06Du32, 1.0)
+        danger: ui.Color.from_rgb(0xD47766u32, 1.0)
+        link: ui.Color.from_rgb(0xA3A9CEu32, 1.0)
+    }
+}
+
 @derive(Copy, Eq, Show)
 pub enum GuiTab {
     System
@@ -12,8 +65,58 @@ pub enum GuiTab {
 pub enum Screen {
     Main
     Detail
+    Reclaim
     Confirm
     WhyPrompt
+    Help
+}
+
+@derive(Copy, Eq, Show)
+pub enum DetailKind {
+    Plain
+    SystemOverview
+    HomeOverview
+    DevenvOverview
+    UnitDetail
+    GcRoots
+}
+
+@derive(Copy, Eq, Show)
+pub enum KeyAction {
+    Down
+    Up
+    PageDown
+    PageUp
+    HalfDown
+    HalfUp
+    GPrefix
+    Top
+    Bottom
+    PrevTab
+    NextTab
+    TabSystem
+    TabHome
+    TabDevenv
+    TabLinks
+    Search
+    Activate
+    Back
+    Forward
+    Escape
+    Mark
+    Compare
+    Overview
+    Why
+    Roots
+    Reclaim
+    Delete
+    DeleteAll
+    CollectGarbage
+    Optimise
+    Reload
+    LoadSizes
+    Help
+    Quit
 }
 
 pub fn GuiTab.label(t: GuiTab) -> str {
@@ -30,11 +133,15 @@ pub enum Msg {
     SelectTab(GuiTab)
     SelectRow(u64)
     SelectLink(u64)
+    SelectReclaim(u64)
     SelectDetail(u64)
     SearchChanged(str)
     ClearSearch
+    DetailSearchChanged(str)
+    ClearDetailSearch
     Reload
     LoadSizes
+    SizeStep
     ToggleMark
     Compare
     Overview
@@ -56,6 +163,109 @@ pub enum Msg {
     InspectUnit
     Help
     Quit
+    Key(KeyAction)
+}
+
+priv fn mel_button(mut v: ui.View<Msg>, key: str, label: str, t: Palette, primary: bool, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let bg = if primary { t.accent } else { t.surface }
+    let fg = if primary { t.bg } else { t.text }
+    let hover_bg = if primary { ui.Color.over_srgb(t.accent, t.bg, 0.12) } else { ui.Color.over_srgb(t.surface, t.text, 0.08) }
+    let pressed_bg = if primary { t.warn } else { t.selected }
+    let pressed_fg = if primary { t.bg } else { t.accent }
+    let border = if primary { t.accent } else { t.selected }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        color: .Some(fg)
+        hover_color: .Some(if primary { fg } else { t.accent })
+        pressed_color: .Some(pressed_fg)
+        border_w: 1.0
+        border: .Some(border)
+        hover_border: .Some(t.accent)
+        pressed_border: .Some(t.accent)
+        radius: 4.0
+        pad: ui.Insets.xy(9.0, 4.0)
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 26.0 }, st, move msg)
+}
+
+priv fn mel_field_style(mut v: ui.View<Msg>, t: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MONO)
+        pad: ui.Insets.xy(10.0, 4.0)
+        radius: 4.0
+        bg: .Some(t.surface)
+        hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.05))
+        pressed_bg: .Some(t.selected)
+        color: .Some(t.text)
+        border_w: 1.0
+        border: .Some(t.selected)
+        hover_border: .Some(t.accent)
+        pressed_border: .Some(t.accent)
+        caret_ink: .Some(t.accent)
+    })
+}
+
+priv fn mel_panel_style(mut v: ui.View<Msg>, t: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: 4.0
+        pad: ui.Insets.xy(6.0, 4.0)
+    })
+}
+
+priv fn mel_header_style(mut v: ui.View<Msg>, t: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(t.surface)
+        radius: 3.0
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+}
+
+priv fn mel_row_style(mut v: ui.View<Msg>, t: Palette, selected: bool) -> ui.StyleId {
+    if selected {
+        v.style(ui.Style {
+            bg: .Some(t.selected)
+            hover_bg: .Some(ui.Color.over_srgb(t.selected, t.text, 0.05))
+            radius: 0.0
+            pad: ui.Insets.xy(4.0, 0.0)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(t.bg)
+            hover_bg: .Some(ui.Color.over_srgb(t.bg, t.text, 0.04))
+            radius: 0.0
+            pad: ui.Insets.xy(4.0, 0.0)
+        })
+    }
+}
+
+priv fn table_cell(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: f32, style: ui.StyleId, clip: ui.StyleId) {
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, gap: 0.0, style: clip }) { mut v =>
+        v.text("t", text, style)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DetailRowKind {
+    Plain
+    App
+    Service
+    Process
+    Task
+    Env
+    Dir
+    Root
+    Path
+    Meta
+    File
+    GcRoot
 }
 
 @derive(Eq, Show)
@@ -64,6 +274,11 @@ pub struct DetailRow {
     pub path: str
     pub service: str
     pub heading: bool
+    pub note: bool = false
+    pub kind: DetailRowKind = .Plain
+    pub c1: str = ""
+    pub c2: str = ""
+    pub c3: str = ""
 }
 
 pub fn DetailRow.new(move text: str) -> DetailRow {
@@ -78,6 +293,9 @@ pub struct DetailView {
     pub root_store: str
     pub enable_unit: bool
     pub error: str
+    pub query: str = ""
+    pub kind: DetailKind = .Plain
+    pub context: str = ""
 }
 
 pub fn DetailView.new() -> DetailView {
@@ -114,6 +332,12 @@ pub fn ConfirmState.new() -> ConfirmState {
     }
 }
 
+@derive(Eq, Show)
+pub struct ReclaimItem {
+    pub kind: nixgen.model.Kind
+    pub generation: nixgen.model.Generation
+}
+
 pub struct State {
     pub tab: GuiTab = .System
     pub screen: Screen = .Main
@@ -126,8 +350,19 @@ pub struct State {
     pub search: str = ""
     pub matches: Vec<u64> = Vec.new<u64>()
     pub selected: u64 = 0u64
+    pub scroll_top: u64 = 0u64
     pub marked: Option<u64> = .None
     pub link_selected: u64 = 0u64
+    pub links_scroll: u64 = 0u64
+    pub reclaim_selected: u64 = 0u64
+    pub reclaim_scroll: u64 = 0u64
+    pub detail_scroll: u64 = 0u64
+    pub help_scroll: u64 = 0u64
+    pub help_back: Screen = .Main
+    pub pending_g: bool = false
+    pub search_focused: bool = false
+    pub detail_search_focused: bool = false
+    pub confirm_back: Screen = .Main
     pub status: str = ""
     pub error: str = ""
     pub detail: DetailView = DetailView.new()
@@ -137,6 +372,10 @@ pub struct State {
     pub why_label: str = ""
     pub why_input: str = ""
     pub why_error: str = ""
+    pub size_queue: Vec<str> = Vec.new<str>()
+    pub size_total: u64 = 0u64
+    pub size_errors: u64 = 0u64
+    pub size_error: str = ""
 }
 
 pub fn State.new() -> State { State {} }
@@ -156,32 +395,32 @@ priv fn tab_labels(s: State) -> Vec<str> {
     let home_n = s.home.len()
     let dev_n = s.devenv.len()
     let link_n = s.links.entries.len()
-    out.push("System ${sys_n}")
-    out.push("Home ${home_n}")
-    out.push("Devenv ${dev_n}")
-    out.push("Links ${link_n}")
+    out.push("1 System ${sys_n}")
+    out.push("2 Home ${home_n}")
+    out.push("3 Devenv ${dev_n}")
+    out.push("4 Links ${link_n}")
     out
 }
 
 priv fn is_gen_tab(s: State) -> bool {
     match s.tab {
         .Links => false
-        _ => true
-    }
-}
-
-priv fn active_gens(s: State) -> Vec<nixgen.model.Generation> {
-    match s.tab {
-        .System => s.system.clone()
-        .Home => s.home.clone()
-        .Devenv => s.devenv.clone()
-        .Links => Vec.new<nixgen.model.Generation>()
+        _ => true,
     }
 }
 
 priv fn active_len(s: State) -> u64 {
-    let gens = active_gens(s)
-    if s.search.len() == 0 { gens.len() } else { s.matches.len() }
+    if s.tab is .Links { return 0u64 }
+    if s.search.len() == 0 {
+        match s.tab {
+            .System => s.system.len()
+            .Home => s.home.len()
+            .Devenv => s.devenv.len()
+            .Links => 0u64
+        }
+    } else {
+        s.matches.len()
+    }
 }
 
 priv fn active_index(s: State, i: u64) -> u64 {
@@ -189,29 +428,50 @@ priv fn active_index(s: State, i: u64) -> u64 {
 }
 
 priv fn active_generation(s: State, i: u64) -> nixgen.model.Generation {
-    let gens = active_gens(s)
     let idx = active_index(s, i)
-    gens[idx].clone()
+    match s.tab {
+        .System => s.system[idx].clone()
+        .Home => s.home[idx].clone()
+        .Devenv => s.devenv[idx].clone()
+        .Links => nixgen.model.Generation {
+            kind: .System
+            number: 0u64
+            link_path: ""
+            store_path: ""
+            date: ""
+        }
+    }
 }
 
 priv fn update_matches(mut s: State) {
-    let gens = active_gens(s)
-    s.matches = nixgen.model.search_generations(s.search, gens.view_of())
-    if s.selected >= active_len(s) {
-        if active_len(s) == 0 { s.selected = 0 } else { s.selected = active_len(s) - 1 }
+    match s.tab {
+        .System => s.matches = nixgen.model.search_generations(s.search, s.system.view_of())
+        .Home => s.matches = nixgen.model.search_generations(s.search, s.home.view_of())
+        .Devenv => s.matches = nixgen.model.search_generations(s.search, s.devenv.view_of())
+        .Links => s.matches = Vec.new<u64>()
     }
+    clamp_selection(mut s)
 }
 
 priv fn set_search(mut s: State, move value: str) {
     s.search = value
+    s.selected = 0u64
+    s.scroll_top = 0u64
     update_matches(mut s)
 }
 
 priv fn reset_tab_selection(mut s: State) {
     s.selected = 0
+    s.scroll_top = 0
     s.search = ""
     s.matches = Vec.new<u64>()
     s.marked = .None
+    s.links_scroll = 0u64
+    s.detail_scroll = 0u64
+    s.help_scroll = 0u64
+    s.pending_g = false
+    s.search_focused = false
+    s.detail_search_focused = false
 }
 
 priv fn marked_index(s: State) -> Option<u64> {
@@ -226,6 +486,375 @@ priv fn marked_index(s: State) -> Option<u64> {
             .None
         }
     }
+}
+
+priv fn clamp_index(pos: u64, n: u64) -> u64 {
+    if n == 0 { return 0u64 }
+    if pos >= n { n - 1 } else { pos }
+}
+
+priv fn next_down(pos: u64, amount: u64, n: u64) -> u64 {
+    if n == 0 { return 0u64 }
+    let max = n - 1
+    if amount > max { return max }
+    let next = pos + amount
+    if next > max { max } else { next }
+}
+
+priv fn next_up(pos: u64, amount: u64) -> u64 {
+    if pos <= amount { 0u64 } else { pos - amount }
+}
+
+priv fn list_start(scroll: u64, total: u64) -> u64 {
+    if total <= LIST_ROWS { return 0u64 }
+    let max_top = total - LIST_ROWS
+    if scroll > max_top { max_top } else { scroll }
+}
+
+priv fn ensure_scroll(scroll: u64, selected: u64, total: u64) -> u64 {
+    if total == 0 { return 0u64 }
+    let top = if scroll > total { total } else { scroll }
+    let raw = if selected < top {
+        selected
+    } else if selected >= top + LIST_ROWS {
+        selected - LIST_ROWS + 1
+    } else {
+        top
+    }
+    list_start(raw, total)
+}
+
+priv fn clamp_selection(mut s: State) {
+    let n = active_len(s)
+    if n == 0 {
+        s.selected = 0
+        s.scroll_top = 0
+        return
+    }
+    if s.selected >= n { s.selected = n - 1 }
+    s.scroll_top = ensure_scroll(s.scroll_top, s.selected, n)
+}
+
+priv fn move_generation_down(mut s: State, amount: u64) {
+    let n = active_len(s)
+    if n == 0 { return }
+    s.selected = next_down(clamp_index(s.selected, n), amount, n)
+    s.scroll_top = ensure_scroll(s.scroll_top, s.selected, n)
+}
+
+priv fn move_generation_up(mut s: State, amount: u64) {
+    let n = active_len(s)
+    if n == 0 { return }
+    s.selected = next_up(clamp_index(s.selected, n), amount)
+    s.scroll_top = ensure_scroll(s.scroll_top, s.selected, n)
+}
+
+priv fn jump_generation_top(mut s: State) {
+    s.selected = 0u64
+    s.scroll_top = 0u64
+}
+
+priv fn jump_generation_bottom(mut s: State) {
+    let n = active_len(s)
+    if n == 0 { return }
+    s.selected = n - 1
+    s.scroll_top = ensure_scroll(s.scroll_top, s.selected, n)
+}
+
+priv fn links_count(s: State) -> u64 {
+    s.links.entries.len()
+}
+
+priv fn move_links_down(mut s: State, amount: u64) {
+    let n = links_count(s)
+    if n == 0 { return }
+    let cur = clamp_index(s.link_selected, n)
+    s.link_selected = next_down(cur, amount, n)
+    s.links_scroll = ensure_scroll(s.links_scroll, s.link_selected, n)
+}
+
+priv fn move_links_up(mut s: State, amount: u64) {
+    let n = links_count(s)
+    if n == 0 { return }
+    let cur = clamp_index(s.link_selected, n)
+    s.link_selected = next_up(cur, amount)
+    s.links_scroll = ensure_scroll(s.links_scroll, s.link_selected, n)
+}
+
+priv fn jump_links_top(mut s: State) {
+    s.link_selected = 0u64
+    s.links_scroll = 0u64
+}
+
+priv fn jump_links_bottom(mut s: State) {
+    let n = links_count(s)
+    if n == 0 { return }
+    s.link_selected = n - 1
+    s.links_scroll = ensure_scroll(s.links_scroll, s.link_selected, n)
+}
+
+priv fn standalone_home_gens(s: State) -> Vec<nixgen.model.Generation> {
+    let out = Vec.new<nixgen.model.Generation>()
+    for i in 0..s.home.len() {
+        let g = s.home[i]
+        if !g.origin.starts_with("embedded ") {
+            out.push(g.clone())
+        }
+    }
+    out
+}
+
+priv fn reclaim_items(s: State) -> Vec<ReclaimItem> {
+    let out = Vec.new<ReclaimItem>()
+    for g in nixgen.model.reclaim_generations(s.system.view_of()) {
+        out.push(ReclaimItem { kind: .System, generation: g.clone() })
+    }
+    let home_gens = standalone_home_gens(s)
+    for g in nixgen.model.reclaim_generations(home_gens.view_of()) {
+        out.push(ReclaimItem { kind: .Home, generation: g.clone() })
+    }
+    out
+}
+
+priv fn reclaim_len(s: State) -> u64 { reclaim_items(s).len() }
+
+priv fn move_reclaim_down(mut s: State, amount: u64) {
+    let n = reclaim_len(s)
+    if n == 0 { return }
+    s.reclaim_selected = next_down(clamp_index(s.reclaim_selected, n), amount, n)
+    s.reclaim_scroll = ensure_scroll(s.reclaim_scroll, s.reclaim_selected, n)
+}
+
+priv fn move_reclaim_up(mut s: State, amount: u64) {
+    let n = reclaim_len(s)
+    if n == 0 { return }
+    s.reclaim_selected = next_up(clamp_index(s.reclaim_selected, n), amount)
+    s.reclaim_scroll = ensure_scroll(s.reclaim_scroll, s.reclaim_selected, n)
+}
+
+priv fn jump_reclaim_top(mut s: State) {
+    s.reclaim_selected = 0u64
+    s.reclaim_scroll = 0u64
+}
+
+priv fn jump_reclaim_bottom(mut s: State) {
+    let n = reclaim_len(s)
+    if n == 0 { return }
+    s.reclaim_selected = n - 1
+    s.reclaim_scroll = ensure_scroll(s.reclaim_scroll, s.reclaim_selected, n)
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        let code: u32 = if c >= 65u32 && c <= 90u32 { c + 32u32 } else { c }
+        std.text.push_scalar(mut out, code)
+    }
+    out
+}
+
+priv fn detail_row_matches(s: State, i: u64, q: str) -> bool {
+    let r = s.detail.rows[i]
+    if r.text.len() > 0 && ascii_lower(r.text).contains(q) { return true }
+    if r.path.len() > 0 && ascii_lower(r.path).contains(q) { return true }
+    if r.service.len() > 0 && ascii_lower(r.service).contains(q) { return true }
+    false
+}
+
+priv fn detail_visible_rows(s: State) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let q = ascii_lower(s.detail.query.trim())
+    if q.len() == 0 {
+        for i in 0..s.detail.rows.len() { out.push(i) }
+        return out
+    }
+    let i = 0u64
+    while i < s.detail.rows.len() {
+        if s.detail.rows[i].heading {
+            let heading = i
+            let block = Vec.new<u64>()
+            i = i + 1
+            while i < s.detail.rows.len() && !s.detail.rows[i].heading {
+                if !s.detail.rows[i].note && detail_row_matches(s, i, q) { block.push(i) }
+                i = i + 1
+            }
+            if block.len() > 0 {
+                out.push(heading)
+                for idx in block { out.push(idx) }
+            }
+        } else {
+            if !s.detail.rows[i].note && detail_row_matches(s, i, q) { out.push(i) }
+            i = i + 1
+        }
+    }
+    out
+}
+
+priv fn detail_leaves(s: State) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let vis = detail_visible_rows(s)
+    for idx in vis {
+        let r = s.detail.rows[idx]
+        if !r.heading && !r.note { out.push(idx) }
+    }
+    out
+}
+
+priv fn visible_position(vis: [u64], row: u64) -> u64 {
+    for i in 0..vis.len() {
+        if vis[i] == row { return i }
+    }
+    0u64
+}
+
+priv fn detail_position(leaves: [u64], row: u64) -> Option<u64> {
+    for i in 0..leaves.len() {
+        if leaves[i] == row { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ensure_detail_visible(mut s: State) {
+    let vis = detail_visible_rows(s)
+    let pos = visible_position(vis.view_of(), s.detail.selected)
+    s.detail_scroll = ensure_scroll(s.detail_scroll, pos, vis.len())
+}
+
+priv fn normalize_detail_selection(mut s: State) {
+    let leaves = detail_leaves(s)
+    if leaves.len() == 0 {
+        s.detail.selected = 0u64
+        s.detail_scroll = 0u64
+        return
+    }
+    if detail_position(leaves.view_of(), s.detail.selected) is .None {
+        s.detail.selected = leaves[0]
+        s.detail_scroll = 0u64
+    }
+    ensure_detail_visible(mut s)
+}
+
+priv fn move_detail_down(mut s: State, amount: u64) {
+    let leaves = detail_leaves(s)
+    let n = leaves.len()
+    if n == 0 { return }
+    let pos = match detail_position(leaves.view_of(), s.detail.selected) {
+        .Some(p) => p,
+        .None => {
+            s.detail.selected = leaves[0]
+            ensure_detail_visible(mut s)
+            return
+        }
+    }
+    let next = if pos + amount > n - 1 { n - 1 } else { pos + amount }
+    s.detail.selected = leaves[next]
+    ensure_detail_visible(mut s)
+}
+
+priv fn move_detail_up(mut s: State, amount: u64) {
+    let leaves = detail_leaves(s)
+    let n = leaves.len()
+    if n == 0 { return }
+    let pos = match detail_position(leaves.view_of(), s.detail.selected) {
+        .Some(p) => p,
+        .None => {
+            s.detail.selected = leaves[0]
+            ensure_detail_visible(mut s)
+            return
+        }
+    }
+    let next = next_up(pos, amount)
+    s.detail.selected = leaves[next]
+    ensure_detail_visible(mut s)
+}
+
+priv fn jump_detail_top(mut s: State) {
+    let leaves = detail_leaves(s)
+    if leaves.len() == 0 { return }
+    s.detail.selected = leaves[0]
+    s.detail_scroll = 0u64
+}
+
+priv fn jump_detail_bottom(mut s: State) {
+    let leaves = detail_leaves(s)
+    if leaves.len() == 0 { return }
+    s.detail.selected = leaves[leaves.len() - 1]
+    ensure_detail_visible(mut s)
+}
+
+priv fn set_detail_search(mut s: State, move value: str) {
+    s.detail.query = value
+    s.detail.selected = 0u64
+    s.detail_scroll = 0u64
+    normalize_detail_selection(mut s)
+}
+
+priv fn help_lines() -> Vec<str> {
+    let lines = Vec.new<str>()
+    lines.push("nixgen — native GUI help")
+    lines.push("")
+    lines.push("Global keys")
+    lines.push("  j/k or Up/Down     move selection / scroll")
+    lines.push("  gg / G             jump to top / bottom (Home / End also work)")
+    lines.push("  Ctrl-D / Ctrl-U    half-page down / up (PageDown / PageUp full page)")
+    lines.push("  h/l or Left/Right  previous / next tab on main; h/Left goes back elsewhere")
+    lines.push("  1 2 3 4            System, Home, Devenv, Links tabs")
+    lines.push("  /                  focus search or detail filter; Enter applies, Esc clears")
+    lines.push("  ?                  toggle this help; q quits")
+    lines.push("  Esc                clear filter / return / cancel modal")
+    lines.push("")
+    lines.push("Main screen")
+    lines.push("  Enter or c         compare closure (Devenv opens environment overview)")
+    lines.push("  o                  read-only System/Home/Devenv overview")
+    lines.push("  w                  why-depends prompt for the selected generation")
+    lines.push("  Space              mark/unmark a generation for compare")
+    lines.push("  R                  GC roots")
+    lines.push("  e                  reclaim estimate and cleanup actions")
+    lines.push("  d / D              delete selected generation / delete all old")
+    lines.push("  r                  reload active tab")
+    lines.push("  s                  load missing closure sizes incrementally")
+    lines.push("  m                  alias for Space (mark)")
+    lines.push("")
+    lines.push("Detail and overview screens")
+    lines.push("  j/k, gg/G, Ctrl-D/U  navigate selectable rows")
+    lines.push("  /                    filter rows live; Esc clears filter first")
+    lines.push("  Enter                inspect a systemd service row; back from unit detail")
+    lines.push("  w                    why-depends for the selected row with a path")
+    lines.push("  r                    reload overview / unit detail / GC roots")
+    lines.push("  h/Left/Esc/o/c       return")
+    lines.push("")
+    lines.push("Reclaim screen")
+    lines.push("  d                    delete selected old generation")
+    lines.push("  D                    delete all old generations")
+    lines.push("  c                    collect garbage")
+    lines.push("  p                    optimise Nix store")
+    lines.push("  s                    load missing closure sizes incrementally")
+    lines.push("  r / e / Esc          reload / return")
+    lines.push("")
+    lines.push("Cleanup safety")
+    lines.push("  Read-only browsing never evaluates Nix or fetches remote flakes.")
+    lines.push("  Destructive actions require the full preview and the exact confirmation word.")
+    lines.push("  Commands use direct argv, never a shell, and never sudo.")
+    lines.push("  Current and booted generations, embedded Home Manager rows, and Devenv")
+    lines.push("  environments cannot be deleted directly.")
+    lines.push("")
+    lines.push("The native GUI does not have a text clipboard action; use --tui for OSC 52 yank.")
+    lines
+}
+
+pub fn initial_state() -> State needs { nixgen.nix.NixBackend } {
+    let s = State.new()
+    let cerr = try { let _ = nixgen.nix.NixBackend.config()?; "" } catch {
+        nixgen.nix.NixError { message } => message
+    }
+    if cerr.len() > 0 {
+        s.error = cerr
+        s.status = "Config error"
+        return s
+    }
+    reload_generations(mut s)
+    load_links(mut s)
+    s
 }
 
 priv fn reload_generations(mut s: State) needs { nixgen.nix.NixBackend } {
@@ -269,6 +898,14 @@ priv fn load_links(mut s: State) needs { nixgen.nix.NixBackend } {
         }
     }
     s.links = info
+    let n = s.links.entries.len()
+    if n == 0 {
+        s.link_selected = 0u64
+        s.links_scroll = 0u64
+    } else if s.link_selected >= n {
+        s.link_selected = n - 1
+        s.links_scroll = ensure_scroll(s.links_scroll, s.link_selected, n)
+    }
 }
 
 priv fn load_roots(mut s: State) needs { nixgen.nix.NixBackend } {
@@ -283,53 +920,79 @@ priv fn load_roots(mut s: State) needs { nixgen.nix.NixBackend } {
     s.roots_error = ""
 }
 
-priv fn load_sizes(mut s: State) needs { nixgen.nix.NixBackend } {
-    let paths = Vec.new<str>()
-    for g in s.system {
-        if !has_path(paths.view_of(), g.store_path) { paths.push(g.store_path.clone()) }
-    }
-    for g in s.home {
-        if !has_path(paths.view_of(), g.store_path) { paths.push(g.store_path.clone()) }
-    }
-    for g in s.devenv {
-        if !has_path(paths.view_of(), g.store_path) { paths.push(g.store_path.clone()) }
-    }
-    let count: u64 = 0
-    for p in paths {
-        if nixgen.model.SizeCache.contains(s.cache, p) { continue }
-        let res = try { nixgen.nix.NixBackend.closure_size(p)? } catch {
-            nixgen.nix.NixError { message } => {
-                s.status = "Size error: ${message}"
-                continue
-            }
-        }
-        nixgen.model.SizeCache.insert(mut s.cache, p, res)
-        nixgen.model.apply_closure_size(mut s.system, p, res)
-        nixgen.model.apply_closure_size(mut s.home, p, res)
-        nixgen.model.apply_closure_size(mut s.devenv, p, res)
-        count = count + 1
-    }
-    s.status = "Loaded sizes for ${count} paths"
-}
-
 priv fn has_path(paths: [str], path: str) -> bool {
     for p in paths { if p == path { return true } }
     false
 }
 
-pub fn initial_state() -> State needs { nixgen.nix.NixBackend } {
-    let s = State.new()
-    let cerr = try { let _ = nixgen.nix.NixBackend.config()?; "" } catch {
-        nixgen.nix.NixError { message } => message
+priv fn missing_size_paths(s: State) -> Vec<str> {
+    let paths = Vec.new<str>()
+    for i in 0..s.system.len() {
+        let p = s.system[i].store_path
+        if !has_path(paths.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
+            paths.push(p.clone())
+        }
     }
-    if cerr.len() > 0 {
-        s.error = cerr
-        s.status = "Config error"
-        return s
+    for i in 0..s.home.len() {
+        let p = s.home[i].store_path
+        if !has_path(paths.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
+            paths.push(p.clone())
+        }
     }
-    reload_generations(mut s)
-    load_links(mut s)
-    s
+    for i in 0..s.devenv.len() {
+        let p = s.devenv[i].store_path
+        if !has_path(paths.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
+            paths.push(p.clone())
+        }
+    }
+    paths
+}
+
+priv fn start_size_load(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.size_queue.len() > 0 {
+        s.status = "Already loading sizes"
+        return move cmds
+    }
+    let paths = missing_size_paths(s)
+    s.size_total = paths.len()
+    s.size_errors = 0u64
+    s.size_error = ""
+    s.size_queue = paths
+    if s.size_total == 0 {
+        s.status = "Closure sizes loaded for all generations"
+        return move cmds
+    }
+    s.status = "Loading sizes 0/${s.size_total}..."
+    cmds.after(std.time.millis(1), Msg.SizeStep)
+    move cmds
+}
+
+priv fn enter_reclaim(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    open_reclaim(mut s)
+    return start_size_load(mut s, move cmds)
+}
+
+priv fn fetch_closure_size(path: str) -> (u64, str) needs { nixgen.nix.NixBackend } {
+    try {
+        let size = nixgen.nix.NixBackend.closure_size(path)?
+        (size, "")
+    } catch {
+        nixgen.nix.NixError { message } => (0u64, message)
+    }
+}
+
+priv fn apply_one_size(mut s: State, path: str) needs { nixgen.nix.NixBackend } {
+    if nixgen.model.SizeCache.contains(s.cache, path) { return }
+    let (size, message) = fetch_closure_size(path)
+    if message.len() > 0 {
+        s.size_errors = s.size_errors + 1u64
+        if s.size_error.len() == 0 { s.size_error = message.clone() }
+        return
+    }
+    nixgen.model.SizeCache.insert(mut s.cache, path, size)
+    nixgen.model.apply_closure_size(mut s.system, path, size)
+    nixgen.model.apply_closure_size(mut s.home, path, size)
+    nixgen.model.apply_closure_size(mut s.devenv, path, size)
 }
 
 priv fn info_row_text(r: nixgen.ui.DevenvInfoRow) -> str {
@@ -345,58 +1008,111 @@ priv fn info_row_text(r: nixgen.ui.DevenvInfoRow) -> str {
     }
 }
 
+priv fn detail_kind_of(kind: nixgen.ui.InfoRowKind) -> DetailRowKind {
+    match kind {
+        .App => .App
+        .Service => .Service
+        .Process => .Process
+        .Task => .Task
+        .Env => .Env
+        .Dir => .Dir
+        .Root => .Root
+        .Path => .Path
+        .Meta => .Meta
+        .File => .File
+        .Heading | .Note => .Plain
+    }
+}
+
 priv fn info_rows_to_detail(rows: Vec<nixgen.ui.DevenvInfoRow>, heading: bool) -> Vec<DetailRow> {
     let out = Vec.new<DetailRow>()
     for r in rows {
         let dr = DetailRow.new(info_row_text(r))
         dr.path = r.path.clone()
         dr.heading = heading && r.kind is .Heading
+        dr.note = r.kind is .Note
         if r.kind is .Service { dr.service = r.c1.clone() }
+        dr.kind = detail_kind_of(r.kind)
+        dr.c1 = r.c1.clone()
+        dr.c2 = r.c2.clone()
+        dr.c3 = r.c3.clone()
         out.push(dr)
     }
     out
 }
 
-priv fn gen_flags(g: nixgen.model.Generation) -> str {
-    let out = ""
-    if g.current { out.push("[current] ") }
-    if g.booted { out.push("[booted] ") }
-    if g.closure_size is .Some(size) { out.push(nixgen.model.format_size(size)); out.push("  ") }
-    out
+priv fn error_detail_rows(message: str) -> Vec<DetailRow> {
+    let rows = Vec.new<DetailRow>()
+    let dr = DetailRow.new("Error: ${message}")
+    dr.note = true
+    rows.push(dr)
+    rows
 }
 
-priv fn generation_row_text(g: nixgen.model.Generation, is_marked: bool) -> str {
-    let out = ""
-    if is_marked { out.push("[mark] ") }
-    match g.kind {
-        .Devenv => {
-            if g.project.len() > 0 { out.push(nixgen.model.basename(g.project)) }
-            else { out.push("#${g.number}") }
-        }
-        _ => out.push("#${g.number}"),
+priv fn generation_flags(g: nixgen.model.Generation, is_marked: bool) -> str {
+    let out = nixgen.model.markers(g)
+    if g.origin.len() > 0 {
+        if out.len() > 0 { out.push(" ") }
+        out.push(g.origin)
     }
-    out.push("  ")
-    out.push(g.date)
-    out.push("  ")
-    out.push(gen_flags(g))
-    if g.store_path.len() > 0 { out.push("  "); out.push(nixgen.model.basename(g.store_path)) }
+    if is_marked {
+        if out.len() > 0 { out.push(" ") }
+        out.push("marked")
+    }
     out
 }
 
-priv fn open_detail(mut s: State, move title: str, move rows: Vec<DetailRow>, move root_store: str, enable_unit: bool) {
-    s.detail = DetailView { title, rows, selected: 0u64, root_store, enable_unit, error: "" }
+priv fn closure_size_text(s: State, g: nixgen.model.Generation) -> str {
+    match g.closure_size {
+        .Some(bytes) => nixgen.model.format_size(bytes)
+        .None => if has_path(s.size_queue.view_of(), g.store_path) { "…" } else { "--" }
+    }
+}
+
+priv fn format_size_opt(opt: Option<u64>) -> str {
+    match opt {
+        .Some(n) => nixgen.model.format_size(n)
+        .None => "--"
+    }
+}
+
+priv fn open_detail(
+    mut s: State,
+    move title: str,
+    move rows: Vec<DetailRow>,
+    move root_store: str,
+    enable_unit: bool,
+    kind: DetailKind,
+    move context: str,
+) {
+    s.detail = DetailView {
+        title
+        rows
+        selected: 0u64
+        root_store
+        enable_unit
+        error: ""
+        query: ""
+        kind
+        context
+    }
+    s.detail_scroll = 0u64
+    s.detail_search_focused = false
+    s.pending_g = false
+    normalize_detail_selection(mut s)
     s.screen = .Detail
 }
 
 priv fn open_text_detail(mut s: State, move title: str, lines: Vec<str>) {
     let rows = Vec.new<DetailRow>()
     for line in lines { rows.push(DetailRow.new(line.clone())) }
-    open_detail(mut s, title, rows, "", false)
+    open_detail(mut s, title, rows, "", false, .Plain, "")
 }
 
 priv fn open_overview(mut s: State, kind: GuiTab) needs { nixgen.nix.NixBackend } {
+    if !is_gen_tab(s) { s.status = "No overview for the Links tab"; return }
     if active_len(s) == 0 { s.status = "Select a generation first"; return }
-    let g = active_generation(s, s.selected)
+    let g = active_generation(s, clamp_index(s.selected, active_len(s)))
     match kind {
         .System => {
             let (overview, err) = try {
@@ -404,10 +1120,9 @@ priv fn open_overview(mut s: State, kind: GuiTab) needs { nixgen.nix.NixBackend 
             } catch {
                 nixgen.nix.NixError { message } => (nixgen.model.SystemOverview.new(), message)
             }
-            let rows = if err.len() == 0 { nixgen.ui.build_system_info_rows(overview) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
-            let dr = info_rows_to_detail(rows, true)
-            if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
-            open_detail(mut s, "System overview — #${g.number}", dr, g.store_path.clone(), true)
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_system_info_rows(overview), true) } else { error_detail_rows(err) }
+            open_detail(mut s, "System overview — #${g.number}", rows, g.store_path.clone(), true, .SystemOverview, g.store_path.clone())
+            s.status = ""
         }
         .Home => {
             let (overview, err) = try {
@@ -415,10 +1130,9 @@ priv fn open_overview(mut s: State, kind: GuiTab) needs { nixgen.nix.NixBackend 
             } catch {
                 nixgen.nix.NixError { message } => (nixgen.model.HomeOverview.new(), message)
             }
-            let rows = if err.len() == 0 { nixgen.ui.build_home_info_rows(overview) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
-            let dr = info_rows_to_detail(rows, true)
-            if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
-            open_detail(mut s, "Home overview — #${g.number}", dr, g.store_path.clone(), false)
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_home_info_rows(overview), true) } else { error_detail_rows(err) }
+            open_detail(mut s, "Home overview — #${g.number}", rows, g.store_path.clone(), false, .HomeOverview, g.store_path.clone())
+            s.status = ""
         }
         .Devenv => {
             let project = if g.project.len() > 0 { g.project.clone() } else { g.link_path.clone() }
@@ -427,12 +1141,87 @@ priv fn open_overview(mut s: State, kind: GuiTab) needs { nixgen.nix.NixBackend 
             } catch {
                 nixgen.nix.NixError { message } => (nixgen.model.DevenvOverview.new(), message)
             }
-            let rows = if err.len() == 0 { nixgen.ui.build_devenv_info_rows(overview) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
-            let dr = info_rows_to_detail(rows, true)
-            if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
-            open_detail(mut s, "Devenv overview — ${nixgen.model.basename(project)}", dr, g.store_path.clone(), false)
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_devenv_info_rows(overview), true) } else { error_detail_rows(err) }
+            open_detail(mut s, "Devenv overview — ${nixgen.model.basename(project)}", rows, g.store_path.clone(), false, .DevenvOverview, project)
+            s.status = ""
         }
         .Links => ()
+    }
+}
+
+priv fn reload_detail(mut s: State) needs { nixgen.nix.NixBackend } {
+    match s.detail.kind {
+        .SystemOverview => {
+            let store = s.detail.root_store.clone()
+            let (overview, err) = try {
+                (nixgen.nix.NixBackend.system_overview(store)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.SystemOverview.new(), message)
+            }
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_system_info_rows(overview), true) } else { error_detail_rows(err) }
+            s.detail.rows = rows
+            s.detail.error = ""
+            normalize_detail_selection(mut s)
+            s.status = "Reloaded System overview"
+        }
+        .HomeOverview => {
+            let store = s.detail.root_store.clone()
+            let (overview, err) = try {
+                (nixgen.nix.NixBackend.home_overview(store)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.HomeOverview.new(), message)
+            }
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_home_info_rows(overview), true) } else { error_detail_rows(err) }
+            s.detail.rows = rows
+            s.detail.error = ""
+            normalize_detail_selection(mut s)
+            s.status = "Reloaded Home overview"
+        }
+        .DevenvOverview => {
+            let project = s.detail.context.clone()
+            if project.len() == 0 {
+                s.status = "No Devenv project to reload"
+                return
+            }
+            let (overview, err) = try {
+                (nixgen.nix.NixBackend.devenv_overview(project)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.DevenvOverview.new(), message)
+            }
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_devenv_info_rows(overview), true) } else { error_detail_rows(err) }
+            s.detail.rows = rows
+            s.detail.error = ""
+            normalize_detail_selection(mut s)
+            s.status = "Reloaded Devenv overview"
+        }
+        .UnitDetail => {
+            let store = s.detail.root_store.clone()
+            let unit = s.detail.context.clone()
+            if store.len() == 0 || unit.len() == 0 {
+                s.status = "No unit to reload"
+                return
+            }
+            let (detail, err) = try {
+                (nixgen.nix.NixBackend.unit_detail(store, unit)?, "")
+            } catch {
+                nixgen.nix.NixError { message } => (nixgen.model.UnitDetail.new(), message)
+            }
+            let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_unit_detail_rows(detail), true) } else { error_detail_rows(err) }
+            s.detail.rows = rows
+            s.detail.error = ""
+            normalize_detail_selection(mut s)
+            s.status = "Reloaded unit detail"
+        }
+        .GcRoots => {
+            load_roots(mut s)
+            s.detail.rows = gc_root_rows(s)
+            s.detail.error = ""
+            normalize_detail_selection(mut s)
+            s.status = "Reloaded GC roots"
+        }
+        .Plain => {
+            s.status = "Nothing to reload in this view"
+        }
     }
 }
 
@@ -476,7 +1265,7 @@ priv fn open_compare(mut s: State) needs { nixgen.nix.NixBackend } {
                 rows.push(dr)
             }
             let title = "Compare #${from_number} → #${to_number}  (${from_date} → ${to_date})"
-            open_detail(mut s, title, rows, "", false)
+            open_detail(mut s, title, rows, "", false, .Plain, "")
             s.status = "Loaded diff"
         }
     }
@@ -485,11 +1274,13 @@ priv fn open_compare(mut s: State) needs { nixgen.nix.NixBackend } {
 priv fn open_why_prompt(mut s: State) {
     if !is_gen_tab(s) { s.status = "Select a generation first"; return }
     if active_len(s) == 0 { s.status = "Select a generation first"; return }
-    let g = active_generation(s, s.selected)
+    let g = active_generation(s, clamp_index(s.selected, active_len(s)))
     s.why_root = g.store_path.clone()
     s.why_label = "${s.tab.label()} #${g.number}"
     s.why_input = ""
     s.why_error = ""
+    s.pending_g = false
+    s.search_focused = false
     s.screen = .WhyPrompt
 }
 
@@ -508,94 +1299,76 @@ priv fn submit_why(mut s: State) needs { nixgen.nix.NixBackend } {
     let rows = Vec.new<DetailRow>()
     for line in lines { rows.push(DetailRow.new(line.clone())) }
     if rows.len() == 0 { rows.push(DetailRow.new("No output.")) }
-    open_detail(mut s, "Why depends — ${label} on ${dep}", rows, root, false)
+    open_detail(mut s, "Why depends — ${label} on ${dep}", rows, root, false, .Plain, "")
     s.status = "Loaded why-depends"
-    s.screen = .Detail
 }
 
 priv fn open_help(mut s: State) {
-    let lines = Vec.new<str>()
-    lines.push("nixgen — native GUI help")
-    lines.push("")
-    lines.push("Main screen")
-    lines.push("  Tabs: System, Home, Devenv, Links.")
-    lines.push("  Search: filter generations live (System/Home/Devenv).")
-    lines.push("  Reload: reload generations or links for the active tab.")
-    lines.push("  Load sizes: query nix path-info closure sizes for visible generations.")
-    lines.push("  Mark / Compare: mark one generation, select another, then Compare.")
-    lines.push("  Overview: read-only System/Home/Devenv overview for the selected row.")
-    lines.push("  Why depends: enter a dependency store path for the selected generation.")
-    lines.push("  GC roots: read-only GC root listing.")
-    lines.push("  Reclaim: estimate reclaimable old generations and open cleanup actions.")
-    lines.push("  Delete selected / Delete old / GC / Optimise: preview then type the exact word.")
-    lines.push("  Links tab: installed store flakes, nix registry list output, and OS links.")
-    lines.push("")
-    lines.push("Detail screens")
-    lines.push("  Click a row to select it. Use Inspect unit on a systemd service row.")
-    lines.push("  Use Why depends (row) when the selected row exposes a store path.")
-    lines.push("  Back returns to the main screen; Escape also closes the screen.")
-    lines.push("")
-    lines.push("Safety")
-    lines.push("  Read-only views never evaluate Nix code or fetch remote flakes.")
-    lines.push("  Destructive cleanup requires the full preview and the exact confirmation word.")
-    lines.push("  Commands use direct argv, never a shell, and never sudo.")
-    lines.push("  Current and booted generations, embedded Home Manager rows, and Devenv")
-    lines.push("  environments cannot be deleted directly.")
-    lines.push("")
-    lines.push("Terminal interface")
-    lines.push("  Start nixgen with --tui to use the existing terminal UI and its key bindings.")
-    open_text_detail(mut s, "Help", lines)
+    if s.screen is .Help {
+        let back = s.help_back
+        s.screen = back
+        s.help_back = .Main
+        s.help_scroll = 0u64
+        s.pending_g = false
+        s.status = ""
+        return
+    }
+    s.help_back = s.screen
+    s.help_scroll = 0u64
+    s.pending_g = false
+    s.status = ""
+    s.screen = .Help
+}
+
+priv fn gc_root_rows(s: State) -> Vec<DetailRow> {
+    let rows = Vec.new<DetailRow>()
+    if s.roots_error.len() > 0 {
+        let dr = DetailRow.new("Error: ${s.roots_error}")
+        dr.note = true
+        rows.push(dr)
+    } else if s.roots.len() == 0 {
+        let dr = DetailRow.new("No GC roots found.")
+        dr.note = true
+        rows.push(dr)
+    } else {
+        for i in 0..s.roots.len() {
+            let r = s.roots[i]
+            let resolved = if r.dangling { "dangling" } else { r.resolved_path.clone() }
+            let text = "${r.kind.label()}  ${r.root_path}  →  ${resolved}"
+            let dr = DetailRow.new(text)
+            dr.kind = .GcRoot
+            dr.c1 = r.kind.label()
+            dr.c2 = r.root_path.clone()
+            dr.c3 = resolved
+            dr.path = r.resolved_path.clone()
+            rows.push(dr)
+        }
+    }
+    rows
 }
 
 priv fn open_gc_roots(mut s: State) needs { nixgen.nix.NixBackend } {
     load_roots(mut s)
-    let rows = Vec.new<DetailRow>()
-    if s.roots_error.len() > 0 {
-        rows.push(DetailRow.new("Error: ${s.roots_error}"))
-    } else if s.roots.len() == 0 {
-        rows.push(DetailRow.new("No GC roots found."))
-    } else {
-        for r in s.roots {
-            let text = "${r.kind.label()}  ${r.root_path}  →  "
-            if r.dangling { text.push("dangling") } else { text.push(r.resolved_path) }
-            rows.push(DetailRow.new(text))
-        }
-    }
-    open_detail(mut s, "GC roots", rows, "", false)
+    open_detail(mut s, "GC roots", gc_root_rows(s), "", false, .GcRoots, "")
+    s.status = ""
 }
 
-priv fn open_reclaim(mut s: State) needs { nixgen.nix.NixBackend } {
-    load_sizes(mut s)
-    let sys_gens = nixgen.model.reclaim_generations(s.system.view_of())
-    let home_gens = nixgen.model.reclaim_generations(s.home.view_of())
-    let sys_sum = nixgen.model.reclaim_summary(sys_gens.view_of())
-    let home_sum = nixgen.model.reclaim_summary(home_gens.view_of())
-    let lines = Vec.new<str>()
-    lines.push("Estimated reclaimable old generations:")
-    lines.push("System: ${sys_sum.count} generations, ${nixgen.model.format_size(sys_sum.bytes)}, ${sys_sum.pending} pending sizes")
-    lines.push("Home: ${home_sum.count} generations, ${nixgen.model.format_size(home_sum.bytes)}, ${home_sum.pending} pending sizes")
-    lines.push("")
-    lines.push("Old generations (not current/booted):")
-    for g in sys_gens { lines.push("System #${g.number}  ${g.date}  ${format_size_opt(g.closure_size)}") }
-    for g in home_gens { lines.push("Home #${g.number}  ${g.date}  ${format_size_opt(g.closure_size)}") }
-    lines.push("")
-    lines.push("Use Delete selected / Delete all old / GC / Optimise from the toolbar.")
-    open_text_detail(mut s, "Reclaim estimate", lines)
+priv fn open_reclaim(mut s: State) {
+    s.screen = .Reclaim
+    s.reclaim_selected = 0u64
+    s.reclaim_scroll = 0u64
+    s.pending_g = false
+    s.search_focused = false
+    s.detail_search_focused = false
+    s.status = ""
 }
 
-priv fn format_size_opt(opt: Option<u64>) -> str {
-    match opt {
-        .Some(n) => nixgen.model.format_size(n)
-        .None => "--"
-    }
-}
-
-priv fn open_delete_selected_confirm(mut s: State) {
-    if !is_gen_tab(s) { s.status = "Select a generation first"; return }
-    if active_len(s) == 0 { s.status = "No generation selected"; return }
-    let g = active_generation(s, s.selected)
+priv fn open_delete_generation_confirm(mut s: State, g: nixgen.model.Generation) {
     let reason = nixgen.model.generation_delete_block_reason(g)
-    if reason.len() > 0 { s.status = reason; return }
+    if reason.len() > 0 {
+        s.status = reason
+        return
+    }
     let profile = nixgen.model.profile_path_for_generation(g)
     let nums = Vec.new<u64>()
     nums.push(g.number)
@@ -611,8 +1384,25 @@ priv fn open_delete_selected_confirm(mut s: State) {
     lines.push("Runs as current user; no sudo is used.")
     lines.push("This removes the generation link and makes rollback to it impossible.")
     lines.push("Store paths stay in /nix/store until garbage collection removes them.")
+    s.confirm_back = s.screen
     s.confirm = ConfirmState { title: "Delete generation", word: "DELETE", rows: lines.clone(), commands, reload_after: true, input: "", error: "" }
     s.screen = .Confirm
+    s.pending_g = false
+}
+
+priv fn open_delete_selected_confirm(mut s: State) {
+    if !is_gen_tab(s) { s.status = "Select a generation first"; return }
+    if active_len(s) == 0 { s.status = "No generation selected"; return }
+    let g = active_generation(s, clamp_index(s.selected, active_len(s)))
+    open_delete_generation_confirm(mut s, g)
+}
+
+priv fn delete_selected_reclaim_confirm(mut s: State) {
+    let items = reclaim_items(s)
+    if items.len() == 0 { s.status = "No old generations to delete"; return }
+    let idx = clamp_index(s.reclaim_selected, items.len())
+    let g = items[idx].generation.clone()
+    open_delete_generation_confirm(mut s, g)
 }
 
 priv fn open_delete_all_old_confirm(mut s: State) {
@@ -621,7 +1411,8 @@ priv fn open_delete_all_old_confirm(mut s: State) {
     for g in nixgen.model.reclaim_generations(s.system.view_of()) {
         if nixgen.model.generation_delete_block_reason(g).len() == 0 { sys_gens.push(g.clone()) }
     }
-    for g in nixgen.model.reclaim_generations(s.home.view_of()) {
+    let home_all = standalone_home_gens(s)
+    for g in nixgen.model.reclaim_generations(home_all.view_of()) {
         if nixgen.model.generation_delete_block_reason(g).len() == 0 { home_gens.push(g.clone()) }
     }
     let commands = Vec.new<Vec<str>>()
@@ -652,8 +1443,10 @@ priv fn open_delete_all_old_confirm(mut s: State) {
     lines.push("Runs as current user; no sudo is used.")
     lines.push("Current and booted generations are never deleted.")
     lines.push("Store paths stay in /nix/store until garbage collection removes them.")
+    s.confirm_back = s.screen
     s.confirm = ConfirmState { title: "Delete all old generations", word: "DELETE ALL", rows: lines.clone(), commands, reload_after: true, input: "", error: "" }
     s.screen = .Confirm
+    s.pending_g = false
 }
 
 priv fn open_collect_garbage_confirm(mut s: State) {
@@ -665,8 +1458,10 @@ priv fn open_collect_garbage_confirm(mut s: State) {
     lines.push("Deletes store paths unreachable from any GC root, including old packages and build inputs.")
     lines.push("This does not delete profile generations by itself; delete generations first to free more.")
     lines.push("Runs as current user; no sudo is used. NixOS GC often requires root.")
+    s.confirm_back = s.screen
     s.confirm = ConfirmState { title: "Collect garbage", word: "GC", rows: lines, commands, reload_after: false, input: "", error: "" }
     s.screen = .Confirm
+    s.pending_g = false
 }
 
 priv fn open_optimise_confirm(mut s: State) {
@@ -678,8 +1473,10 @@ priv fn open_optimise_confirm(mut s: State) {
     lines.push("Deduplicates identical files in /nix/store with hard links.")
     lines.push("Does not delete packages, generations, or GC roots.")
     lines.push("Writes to the Nix store; often requires root. Runs as current user; no sudo.")
+    s.confirm_back = s.screen
     s.confirm = ConfirmState { title: "Optimise Nix store (packages cleaner)", word: "OPTIMISE", rows: lines, commands, reload_after: false, input: "", error: "" }
     s.screen = .Confirm
+    s.pending_g = false
 }
 
 priv fn submit_confirm(mut s: State) needs { nixgen.nix.NixBackend } {
@@ -707,9 +1504,10 @@ priv fn submit_confirm(mut s: State) needs { nixgen.nix.NixBackend } {
     }
     if reload_after { reload_generations(mut s) }
     s.confirm = ConfirmState.new()
-    s.screen = .Detail
-    s.detail = DetailView { title: "Cleanup result — ${title}", rows: Vec.new<DetailRow>(), selected: 0u64, root_store: "", enable_unit: false, error: "" }
-    for line in lines { s.detail.rows.push(DetailRow.new(line.clone())) }
+    s.confirm_back = .Main
+    let rows = Vec.new<DetailRow>()
+    for line in lines { rows.push(DetailRow.new(line.clone())) }
+    open_detail(mut s, "Cleanup result — ${title}", rows, "", false, .Plain, "")
     s.status = "Cleanup completed"
 }
 
@@ -725,10 +1523,9 @@ priv fn open_unit_detail(mut s: State) needs { nixgen.nix.NixBackend } {
     } catch {
         nixgen.nix.NixError { message } => (nixgen.model.UnitDetail.new(), message)
     }
-    let rows = if err.len() == 0 { nixgen.ui.build_unit_detail_rows(detail) } else { Vec.new<nixgen.ui.DevenvInfoRow>() }
-    let dr = info_rows_to_detail(rows, true)
-    if err.len() > 0 { dr = Vec.new<DetailRow>(); dr.push(DetailRow.new("Error: ${err}")) }
-    open_detail(mut s, "Unit detail — ${unit}", dr, store, false)
+    let rows = if err.len() == 0 { info_rows_to_detail(nixgen.ui.build_unit_detail_rows(detail), true) } else { error_detail_rows(err) }
+    open_detail(mut s, "Unit detail — ${unit}", rows, store, false, .UnitDetail, unit)
+    s.status = ""
 }
 
 priv fn run_detail_why(mut s: State) needs { nixgen.nix.NixBackend } {
@@ -744,7 +1541,8 @@ priv fn run_detail_why(mut s: State) needs { nixgen.nix.NixBackend } {
     let rows = Vec.new<DetailRow>()
     for line in lines { rows.push(DetailRow.new(line.clone())) }
     if rows.len() == 0 { rows.push(DetailRow.new("No output.")) }
-    open_detail(mut s, "Why depends — ${dep}", rows, root, false)
+    open_detail(mut s, "Why depends — ${dep}", rows, root, false, .Plain, "")
+    s.status = "Loaded why-depends"
 }
 
 priv fn has_selected_service(s: State) -> bool {
@@ -757,282 +1555,1098 @@ priv fn has_selected_path(s: State) -> bool {
     s.detail.rows[s.detail.selected].path.len() > 0
 }
 
+priv fn screen_label(s: Screen) -> str {
+    match s {
+        .Main => "MAIN"
+        .Detail => "DETAIL"
+        .Reclaim => "RECLAIM"
+        .Confirm => "CONFIRM"
+        .WhyPrompt => "WHY"
+        .Help => "HELP"
+    }
+}
+
+priv fn next_tab(tab: GuiTab) -> GuiTab {
+    match tab {
+        .System => .Home
+        .Home => .Devenv
+        .Devenv => .Links
+        .Links => .System
+    }
+}
+
+priv fn prev_tab(tab: GuiTab) -> GuiTab {
+    match tab {
+        .System => .Links
+        .Home => .System
+        .Devenv => .Home
+        .Links => .Devenv
+    }
+}
+
+priv fn select_tab(mut s: State, tab: GuiTab) needs { nixgen.nix.NixBackend } {
+    s.tab = tab
+    reset_tab_selection(mut s)
+    s.screen = .Main
+    s.confirm = ConfirmState.new()
+    s.confirm_back = .Main
+    s.why_error = ""
+    s.help_back = .Main
+    s.detail = DetailView.new()
+    if tab is .Links { load_links(mut s) }
+    s.status = ""
+}
+
+priv fn toggle_mark(mut s: State) {
+    if !is_gen_tab(s) { return }
+    if active_len(s) == 0 { return }
+    let g = active_generation(s, clamp_index(s.selected, active_len(s)))
+    match s.marked {
+        .Some(n) => if n == g.number { s.marked = .None } else { s.marked = .Some(g.number) }
+        .None => s.marked = .Some(g.number)
+    }
+}
+
+priv fn move_current_down(mut s: State, amount: u64) {
+    match s.screen {
+        .Main => if s.tab is .Links { move_links_down(mut s, amount) } else { move_generation_down(mut s, amount) },
+        .Detail => move_detail_down(mut s, amount),
+        .Reclaim => move_reclaim_down(mut s, amount),
+        .Help => {
+            let n = help_lines().len()
+            let max = if n <= LIST_ROWS { 0u64 } else { n - LIST_ROWS }
+            let next = s.help_scroll + amount
+            s.help_scroll = if next > max { max } else { next }
+        },
+        _ => ()
+    }
+}
+
+priv fn move_current_up(mut s: State, amount: u64) {
+    match s.screen {
+        .Main => if s.tab is .Links { move_links_up(mut s, amount) } else { move_generation_up(mut s, amount) },
+        .Detail => move_detail_up(mut s, amount),
+        .Reclaim => move_reclaim_up(mut s, amount),
+        .Help => s.help_scroll = next_up(s.help_scroll, amount),
+        _ => ()
+    }
+}
+
+priv fn jump_current_top(mut s: State) {
+    match s.screen {
+        .Main => if s.tab is .Links { jump_links_top(mut s) } else { jump_generation_top(mut s) },
+        .Detail => jump_detail_top(mut s),
+        .Reclaim => jump_reclaim_top(mut s),
+        .Help => s.help_scroll = 0u64,
+        _ => ()
+    }
+}
+
+priv fn jump_current_bottom(mut s: State) {
+    match s.screen {
+        .Main => if s.tab is .Links { jump_links_bottom(mut s) } else { jump_generation_bottom(mut s) },
+        .Detail => jump_detail_bottom(mut s),
+        .Reclaim => jump_reclaim_bottom(mut s),
+        .Help => {
+            let n = help_lines().len()
+            s.help_scroll = if n <= LIST_ROWS { 0u64 } else { n - LIST_ROWS }
+        },
+        _ => ()
+    }
+}
+
+priv fn bind_char_key(mut v: ui.View<Msg>, ch: u32, mods: ui.Mods, action: KeyAction) {
+    v.key(ui.KeyIn.Char { ch }, mods, Msg.Key(action))
+}
+
+priv fn bind_keys(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Key(.Escape))
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Key(.Activate))
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Key(.Down))
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Key(.Up))
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Key(.PageDown))
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Key(.PageUp))
+    v.key(ui.KeyIn.Home, ui.Mods {}, Msg.Key(.Top))
+    v.key(ui.KeyIn.End, ui.Mods {}, Msg.Key(.Bottom))
+    bind_char_key(mut v, 'j', ui.Mods {}, .Down)
+    bind_char_key(mut v, 'k', ui.Mods {}, .Up)
+    bind_char_key(mut v, 'g', ui.Mods {}, .GPrefix)
+    bind_char_key(mut v, 'G', ui.Mods { shift: true }, .Bottom)
+    bind_char_key(mut v, 'G', ui.Mods {}, .Bottom)
+    bind_char_key(mut v, 'd', ui.Mods { cmd: true }, .HalfDown)
+    bind_char_key(mut v, 'd', ui.Mods { ctrl: true }, .HalfDown)
+    bind_char_key(mut v, 'u', ui.Mods { cmd: true }, .HalfUp)
+    bind_char_key(mut v, 'u', ui.Mods { ctrl: true }, .HalfUp)
+    match s.screen {
+        .Main => {
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Key(.PrevTab))
+            v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Key(.NextTab))
+            bind_char_key(mut v, 'h', ui.Mods {}, .PrevTab)
+            bind_char_key(mut v, 'l', ui.Mods {}, .NextTab)
+            bind_char_key(mut v, '1', ui.Mods {}, .TabSystem)
+            bind_char_key(mut v, '2', ui.Mods {}, .TabHome)
+            bind_char_key(mut v, '3', ui.Mods {}, .TabDevenv)
+            bind_char_key(mut v, '4', ui.Mods {}, .TabLinks)
+            bind_char_key(mut v, '/', ui.Mods {}, .Search)
+            bind_char_key(mut v, '/', ui.Mods { shift: true }, .Search)
+            bind_char_key(mut v, 'c', ui.Mods {}, .Compare)
+            bind_char_key(mut v, 'o', ui.Mods {}, .Overview)
+            bind_char_key(mut v, 'w', ui.Mods {}, .Why)
+            bind_char_key(mut v, 'R', ui.Mods { shift: true }, .Roots)
+            bind_char_key(mut v, 'R', ui.Mods {}, .Roots)
+            bind_char_key(mut v, 'e', ui.Mods {}, .Reclaim)
+            bind_char_key(mut v, 'r', ui.Mods {}, .Reload)
+            bind_char_key(mut v, 's', ui.Mods {}, .LoadSizes)
+            bind_char_key(mut v, 'S', ui.Mods { shift: true }, .LoadSizes)
+            bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
+            bind_char_key(mut v, '?', ui.Mods {}, .Help)
+            bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
+            if is_gen_tab(s) {
+                v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Key(.Mark))
+                bind_char_key(mut v, 'd', ui.Mods {}, .Delete)
+                bind_char_key(mut v, 'D', ui.Mods { shift: true }, .DeleteAll)
+                bind_char_key(mut v, 'D', ui.Mods {}, .DeleteAll)
+                bind_char_key(mut v, 'm', ui.Mods {}, .Mark)
+            }
+        }
+        .Detail => {
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Key(.Back))
+            bind_char_key(mut v, 'h', ui.Mods {}, .Back)
+            bind_char_key(mut v, 'o', ui.Mods {}, .Back)
+            bind_char_key(mut v, 'c', ui.Mods {}, .Back)
+            bind_char_key(mut v, '/', ui.Mods {}, .Search)
+            bind_char_key(mut v, '/', ui.Mods { shift: true }, .Search)
+            bind_char_key(mut v, 'w', ui.Mods {}, .Why)
+            bind_char_key(mut v, 'r', ui.Mods {}, .Reload)
+            bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
+            bind_char_key(mut v, '?', ui.Mods {}, .Help)
+            bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
+        }
+        .Reclaim => {
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Key(.Back))
+            bind_char_key(mut v, 'h', ui.Mods {}, .Back)
+            bind_char_key(mut v, 'e', ui.Mods {}, .Back)
+            bind_char_key(mut v, 'd', ui.Mods {}, .Delete)
+            bind_char_key(mut v, 'D', ui.Mods { shift: true }, .DeleteAll)
+            bind_char_key(mut v, 'D', ui.Mods {}, .DeleteAll)
+            bind_char_key(mut v, 'c', ui.Mods {}, .CollectGarbage)
+            bind_char_key(mut v, 'p', ui.Mods {}, .Optimise)
+            bind_char_key(mut v, 'r', ui.Mods {}, .Reload)
+            bind_char_key(mut v, 's', ui.Mods {}, .LoadSizes)
+            bind_char_key(mut v, 'S', ui.Mods { shift: true }, .LoadSizes)
+            bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
+            bind_char_key(mut v, '?', ui.Mods {}, .Help)
+            bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
+        }
+        .Help => {
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Key(.Back))
+            bind_char_key(mut v, 'h', ui.Mods {}, .Back)
+            bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
+            bind_char_key(mut v, '?', ui.Mods {}, .Help)
+            bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
+        }
+        .Confirm => ()
+        .WhyPrompt => ()
+    }
+}
+
+priv fn draw_title(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let title_style = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let sub_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let mode_style = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(t.accent)
+        color: .Some(t.bg)
+        radius: 3.0
+        pad: ui.Insets.xy(8.0, 2.0)
+    })
+    let bar_style = v.style(ui.Style {
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.selected)
+        radius: 4.0
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    v.row("title", ui.Box { align: .Center, gap: 10.0, style: bar_style }) { mut v =>
+        v.text("title", "nixgen", title_style)
+        v.text("subtitle", "Nix generation explorer · Vim keys", sub_style)
+        v.space()
+        v.text("mode", screen_label(s.screen), mode_style)
+    }
+}
+
+priv fn draw_status(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let has_error = s.error.len() > 0
+    let msg = if has_error { "Error: ${s.error}" } else { s.status.clone() }
+    if msg.len() == 0 { return }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MONO)
+        color: .Some(if has_error { t.danger } else { t.muted })
+        bg: .Some(t.surface)
+        pad: ui.Insets.xy(8.0, 3.0)
+        radius: 3.0
+    })
+    v.text_box("status", msg, .Fill, .Hug, style)
+}
+
+priv fn hint_text(s: State) -> str {
+    match s.screen {
+        .Main => if s.tab is .Links { "j/k move  gg/G ends  h/l 1-4 tabs  r reload  ? help  q quit" } else { "j/k move  gg/G ends  ^D/^U page  / search  1-4 tabs  Space mark  ? help  q quit" },
+        .Detail => "j/k move  gg/G ends  ^D/^U page  / filter  Enter unit  w why  r reload  h/Esc back  ? help",
+        .Reclaim => "j/k move  gg/G ends  d delete  D delete old  c GC  p optimise  s sizes  r reload  Esc/h back",
+        .Help => "j/k scroll  gg/G ends  ^D/^U page  Esc/h/? close  q quit",
+        .Confirm => "Type the exact word · Enter or Run submits · Esc cancels",
+        .WhyPrompt => "Enter dependency path · Enter or Run runs · Esc cancels",
+    }
+}
+
+priv fn draw_hints(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.muted) })
+    v.text("hints", hint_text(s), style)
+}
+
+priv fn tab_for_index(i: u64) -> GuiTab {
+    match i {
+        0 => .System
+        1 => .Home
+        2 => .Devenv
+        _ => .Links
+    }
+}
+
+priv fn draw_tabs(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let labels = tab_labels(s)
+    let active = s.tab_index()
+    v.row("tabs", ui.Box { gap: 4.0, align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
+        for i in 0..labels.len() {
+            let is_active = i == active
+            let key = "tab-${i}"
+            let id = v.scope_id().child(key)
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(12.5, if is_active { ui.FACE_SEMIBOLD } else { ui.FACE_MONO }, .Center)
+                bg: .Some(if is_active { t.selected } else { ui.Color.clear() })
+                hover_bg: .Some(t.surface)
+                pressed_bg: .Some(t.selected)
+                color: .Some(if is_active { t.accent } else { t.muted })
+                hover_color: .Some(t.text)
+                border_w: 1.0
+                border: .Some(if is_active { t.accent } else { ui.Color.clear() })
+                hover_border: .Some(t.subtle)
+                radius: 4.0
+                pad: ui.Insets.xy(12.0, 5.0)
+                focus_for: id
+            })
+            v.button_box(key, labels[i], .Hug, .Fixed { pt: 28.0 }, st, Msg.SelectTab(tab_for_index(i)))
+        }
+    }
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root_style = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) })
-    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root_style }) { mut v =>
-        let esc_msg: Msg = match s.screen {
-            .Main => Msg.ClearSearch
-            .Detail => Msg.BackToMain
-            .Confirm => Msg.CancelModal
-            .WhyPrompt => Msg.WhyCancel
-        }
-        v.key(ui.KeyIn.Escape, ui.Mods {}, move esc_msg)
-        // title row
-        v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("title", "nixgen", v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(t.text) }))
-            v.text("subtitle", "Nix generation explorer and safe cleanup", v.style(ui.Style { color: .Some(t.muted) }))
-            v.space()
-            let status_text = if s.error.len() > 0 { s.error.clone() } else { s.status.clone() }
-            if status_text.len() > 0 {
-                v.text("status", status_text, v.style(ui.Style { color: .Some(if s.error.len() > 0 { t.accent } else { t.muted }) }))
-            }
-        }
-        // tabs
-        let labels = tab_labels(s)
-        ui.kit.tabs(mut v, "tabs", labels.view_of(), s.tab_index(), .Underline, .Dark, |i| {
-            match i {
-                0 => Msg.SelectTab(.System)
-                1 => Msg.SelectTab(.Home)
-                2 => Msg.SelectTab(.Devenv)
-                _ => Msg.SelectTab(.Links)
-            }
-        })
+    let t = melange()
+    let root_style = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(10.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 5.0, style: root_style }) { mut v =>
+        bind_keys(s, mut v)
+        draw_title(s, mut v, t)
+        if s.screen is .Main { draw_tabs(s, mut v, t) }
         match s.screen {
             .Main => draw_main(s, mut v, t)
             .Detail => draw_detail(s, mut v, t)
+            .Reclaim => draw_reclaim(s, mut v, t)
             .Confirm => draw_confirm(s, mut v, t)
             .WhyPrompt => draw_why_prompt(s, mut v, t)
+            .Help => draw_help(s, mut v, t)
         }
     }
 }
 
-priv fn draw_main(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
-    // toolbar
-    v.row("toolbar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        if is_gen_tab(s) {
-            v.field("search", "Search", s.search, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 220.0 }, h: ui.Sizing.Fixed { pt: 32.0 } }, |move text| Msg.SearchChanged(move text))
-            v.button("clear", "Clear", Msg.ClearSearch)
+priv fn draw_main(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let count_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let mark_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.accent) })
+    let input_st = mel_field_style(mut v, t)
+    if is_gen_tab(s) {
+        let n = active_len(s)
+        let sel = clamp_index(s.selected, n)
+        v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("search", "Search", s.search, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 300.0 }, h: ui.Sizing.Fixed { pt: 30.0 }, style: input_st }, |move text| Msg.SearchChanged(move text))
+            if s.search.len() > 0 { mel_button(mut v, "clear", "Clear", t, false, Msg.ClearSearch) }
+            let pos = if n == 0 { "0/0" } else { "${sel + 1}/${n}" }
+            let noun = if s.search.len() > 0 { "shown" } else { "rows" }
+            v.text("count", "${n} ${noun}  ·  ${pos}", count_style)
+            if s.marked is .Some(num) { v.text("marked", "marked #${num}", mark_style) }
+            v.space()
+            if s.search_focused { v.text("search-mode", "INSERT /  Enter·Esc", mark_style) }
         }
-        v.button("reload", "Reload", Msg.Reload)
-        v.button("sizes", "Load sizes", Msg.LoadSizes)
-        if is_gen_tab(s) {
-            v.button("mark", "Mark", Msg.ToggleMark)
-            v.button("compare", "Compare", Msg.Compare)
-            v.button("overview", "Overview", Msg.Overview)
-            v.button("why", "Why depends", Msg.WhyDepends)
+        v.row("actions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            mel_button(mut v, "reload", "Reload r", t, false, Msg.Reload)
+            mel_button(mut v, "sizes", "Sizes s", t, false, Msg.LoadSizes)
+            mel_button(mut v, "mark", "Mark Space", t, false, Msg.ToggleMark)
+            mel_button(mut v, "compare", "Compare c", t, false, Msg.Compare)
+            mel_button(mut v, "overview", "Overview o", t, false, Msg.Overview)
+            mel_button(mut v, "why", "Why w", t, false, Msg.WhyDepends)
+            mel_button(mut v, "help", "Help ?", t, false, Msg.Help)
         }
-        v.button("roots", "GC roots", Msg.GcRoots)
-        v.button("reclaim", "Reclaim", Msg.Reclaim)
-        v.button("del", "Delete selected", Msg.DeleteSelected)
-        v.button("delall", "Delete old", Msg.DeleteAllOld)
-        v.button("gc", "GC", Msg.CollectGarbage)
-        v.button("opt", "Optimise", Msg.Optimise)
-        v.button("help", "Help", Msg.Help)
-        v.button("quit", "Quit", Msg.Quit)
-    }
-    if s.tab is .Links {
-        draw_links(s, mut v, t)
-    } else {
+        v.row("actions2", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            mel_button(mut v, "roots", "Roots R", t, false, Msg.GcRoots)
+            mel_button(mut v, "reclaim", "Reclaim e", t, false, Msg.Reclaim)
+            mel_button(mut v, "del", "Delete d", t, false, Msg.DeleteSelected)
+            mel_button(mut v, "delall", "Delete old D", t, false, Msg.DeleteAllOld)
+            mel_button(mut v, "gc", "GC", t, false, Msg.CollectGarbage)
+            mel_button(mut v, "opt", "Optimise", t, false, Msg.Optimise)
+            mel_button(mut v, "quit", "Quit q", t, false, Msg.Quit)
+        }
         draw_generations(s, mut v, t)
+    } else {
+        let n = links_count(s)
+        v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("links-title", "Links — installed flakes, registry aliases, OS links", count_style)
+            v.space()
+            v.text("count", "${n} entries", count_style)
+        }
+        v.row("actions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            mel_button(mut v, "reload", "Reload r", t, false, Msg.Reload)
+            mel_button(mut v, "roots", "Roots R", t, false, Msg.GcRoots)
+            mel_button(mut v, "reclaim", "Reclaim e", t, false, Msg.Reclaim)
+            mel_button(mut v, "gc", "GC", t, false, Msg.CollectGarbage)
+            mel_button(mut v, "opt", "Optimise", t, false, Msg.Optimise)
+            mel_button(mut v, "help", "Help ?", t, false, Msg.Help)
+            mel_button(mut v, "quit", "Quit q", t, false, Msg.Quit)
+        }
+        draw_links(s, mut v, t)
+    }
+    draw_status(s, mut v, t)
+    draw_hints(s, mut v, t)
+}
+
+priv fn wheel_reply(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dy, .. } => {
+            if dy > 0.0 { .Send(Msg.Key(.Down)) }
+            else if dy < 0.0 { .Send(Msg.Key(.Up)) }
+            else { .Pass }
+        }
+        _ => .Pass,
     }
 }
 
-priv fn draw_generations(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn bind_wheel(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Wheel), |move e| wheel_reply(e))
+}
+
+priv fn draw_generations(s: State, mut v: ui.View<Msg>, t: Palette) {
     let n = active_len(s)
-    let sel = if n == 0 { 0u64 } else if s.selected >= n { n - 1 } else { s.selected }
-    v.scroll("gen-list", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-        if n == 0 {
-            v.label("No generations found.")
-        } else {
-            for i in 0..n {
-                let g = active_generation(s, i)
-                let is_sel = i == sel
-                let is_marked = match s.marked {
-                    .Some(num) => num == g.number
-                    .None => false
-                }
-                let row_style = v.style(ui.Style {
-                    bg: .Some(if is_sel { t.surface } else { t.bg })
-                    hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
-                    radius: 6.0
-                    pad: ui.Insets.xy(10.0, 6.0)
-                })
-                let text_style = v.style(ui.Style {
-                    font: ui.Font.sized(13.0, ui.FACE_MONO)
-                    color: .Some(if is_sel { t.text } else { t.muted })
-                })
-                v.row_ix(i, ui.Box { style: row_style, gap: 4.0 }) { mut v =>
-                    v.on_click(Msg.SelectRow(i))
-                    v.text("row", generation_row_text(g, is_marked), text_style)
+    let sel = clamp_index(s.selected, n)
+    let start = list_start(s.scroll_top, n)
+    let end = if start + LIST_RENDER > n { n } else { start + LIST_RENDER }
+    let is_devenv = s.tab is .Devenv
+    let empty_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let header_text = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let cell_text = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.text) })
+    let cell_bold = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let cell_muted = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.muted) })
+    let cell_subtle = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.subtle) })
+    let cell_accent = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let cell_ok = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.ok) })
+    let cell_warn = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.warn) })
+    let clip_style = v.style(ui.Style { clip_children: true })
+    let panel_style = mel_panel_style(mut v, t)
+    let header_style = mel_header_style(mut v, t)
+    let sel_row = mel_row_style(mut v, t, true)
+    let idle_row = mel_row_style(mut v, t, false)
+    v.col("gen-list", ui.Box { h: .Fill, w: .Fill, gap: 4.0, style: panel_style }) { mut v =>
+        v.row("gen-columns", ui.Box { h: .Fixed { pt: HEADER_H }, w: .Fill, gap: CELL_GAP, align: .Center, style: header_style }) { mut v =>
+            table_cell(mut v, "cur", "", .Fixed { pt: COL_CURSOR }, HEADER_H, header_text, clip_style)
+            if is_devenv {
+                table_cell(mut v, "project", "PROJECT", .Fixed { pt: COL_PROJECT }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "date", "DATE", .Fixed { pt: COL_DATE }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "size", "SIZE", .Fixed { pt: COL_SIZE }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "path", "STORE PATH", .Fill, HEADER_H, header_text, clip_style)
+            } else {
+                table_cell(mut v, "num", "#", .Fixed { pt: COL_NUM }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "date", "DATE", .Fixed { pt: COL_DATE }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "size", "SIZE", .Fixed { pt: COL_SIZE }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "flags", "FLAGS", .Fixed { pt: COL_FLAGS }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "path", "STORE PATH", .Fill, HEADER_H, header_text, clip_style)
+            }
+        }
+        v.col("gen-rows", ui.Box { h: .Fill, w: .Fill, gap: 0.0, style: clip_style }) { mut v =>
+            if n == 0 {
+                v.text("empty", if s.search.len() > 0 { "No generations match this search." } else { "No generations found." }, empty_style)
+            } else {
+                for i in start..end {
+                    let g = active_generation(s, i)
+                    let is_sel = i == sel
+                    let is_marked = match s.marked {
+                        .Some(num) => num == g.number
+                        .None => false,
+                    }
+                    let row_style = if is_sel { sel_row } else { idle_row }
+                    let num_style = if is_sel { cell_accent } else { cell_text }
+                    let date_style = if is_sel { cell_text } else { cell_muted }
+                    let path_style = if is_sel { cell_text } else { cell_subtle }
+                    let size_text = closure_size_text(s, g)
+                    let cursor = if is_sel { ">" } else { " " }
+                    let flags = generation_flags(g, is_marked)
+                    let flags_style = if g.current { cell_ok } else if g.booted { cell_warn } else if is_marked { cell_accent } else { cell_subtle }
+                    let project = if g.project.len() > 0 { g.project.clone() } else { g.link_path.clone() }
+                    let project_text = if is_marked { "* ${project}" } else { project }
+                    let project_style = if is_marked { cell_accent } else if is_sel { cell_bold } else { cell_muted }
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, style: row_style, align: .Center, gap: CELL_GAP }) { mut v =>
+                        v.on_click(Msg.SelectRow(i))
+                        table_cell(mut v, "cur", cursor, .Fixed { pt: COL_CURSOR }, ROW_H, cell_accent, clip_style)
+                        if is_devenv {
+                            table_cell(mut v, "project", project_text, .Fixed { pt: COL_PROJECT }, ROW_H, project_style, clip_style)
+                            table_cell(mut v, "date", g.date, .Fixed { pt: COL_DATE }, ROW_H, date_style, clip_style)
+                            table_cell(mut v, "size", size_text, .Fixed { pt: COL_SIZE }, ROW_H, date_style, clip_style)
+                            table_cell(mut v, "path", g.store_path, .Fill, ROW_H, path_style, clip_style)
+                        } else {
+                            table_cell(mut v, "num", "${g.number}", .Fixed { pt: COL_NUM }, ROW_H, num_style, clip_style)
+                            table_cell(mut v, "date", g.date, .Fixed { pt: COL_DATE }, ROW_H, date_style, clip_style)
+                            table_cell(mut v, "size", size_text, .Fixed { pt: COL_SIZE }, ROW_H, date_style, clip_style)
+                            table_cell(mut v, "flags", flags, .Fixed { pt: COL_FLAGS }, ROW_H, flags_style, clip_style)
+                            table_cell(mut v, "path", g.store_path, .Fill, ROW_H, path_style, clip_style)
+                        }
+                    }
                 }
             }
         }
-    }
-    if s.marked is .Some(_) {
-        v.label("Marked generation set; Compare uses it.")
+        bind_wheel(mut v)
     }
 }
 
-priv fn draw_links(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
-    let n = s.links.entries.len()
-    let link_sel = if n == 0 { 0u64 } else if s.link_selected >= n { n - 1 } else { s.link_selected }
-    if s.links.error.len() > 0 {
-        v.label("Error: ${s.links.error}")
-    }
-    v.scroll("links-list", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-        if n == 0 {
-            v.label("No flakes or links found.")
-        } else {
-            for i in 0..n {
-                let e = s.links.entries[i].clone()
-                let is_sel = i == s.link_selected
-                let row_style = v.style(ui.Style {
-                    bg: .Some(if is_sel { t.surface } else { t.bg })
-                    hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
-                    radius: 6.0
-                    pad: ui.Insets.xy(10.0, 6.0)
-                })
-                let text_style = v.style(ui.Style {
-                    font: ui.Font.sized(13.0, ui.FACE_MONO)
-                    color: .Some(if is_sel { t.text } else { t.muted })
-                })
-                let resolved = if e.dangling { "dangling" } else if e.kind is .Store { "flake.nix" } else if e.resolved.len() > 0 { e.resolved.clone() } else { "--" }
-                let line = "${e.kind.label()}  ${e.scope}  ${e.name}  →  ${e.target}  (${resolved})"
-                v.row_ix(i, ui.Box { style: row_style, gap: 4.0 }) { mut v =>
-                    v.on_click(Msg.SelectLink(i))
-                    v.text("row", line, text_style)
+priv fn draw_links(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let n = links_count(s)
+    let sel = clamp_index(s.link_selected, n)
+    let start = list_start(s.links_scroll, n)
+    let end = if start + LIST_RENDER > n { n } else { start + LIST_RENDER }
+    let empty_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let header_text = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let cell_text = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.text) })
+    let cell_bold = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let cell_muted = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.muted) })
+    let cell_subtle = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.subtle) })
+    let cell_accent = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let cell_ok = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.ok) })
+    let cell_link = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.link) })
+    let cell_danger = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.danger) })
+    let label_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.subtle) })
+    let value_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.text) })
+    let clip_style = v.style(ui.Style { clip_children: true })
+    let panel_style = mel_panel_style(mut v, t)
+    let header_style = mel_header_style(mut v, t)
+    let sel_row = mel_row_style(mut v, t, true)
+    let idle_row = mel_row_style(mut v, t, false)
+    v.col("links-list", ui.Box { h: .Fill, w: .Fill, gap: 4.0, style: panel_style }) { mut v =>
+        if s.links.error.len() > 0 {
+            let err_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.danger) })
+            v.text("links-error", "Error: ${s.links.error}", err_style)
+        }
+        v.row("links-columns", ui.Box { h: .Fixed { pt: HEADER_H }, w: .Fill, gap: CELL_GAP, align: .Center, style: header_style }) { mut v =>
+            table_cell(mut v, "cur", "", .Fixed { pt: COL_CURSOR }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "type", "TYPE", .Fixed { pt: COL_LINK_TYPE }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "scope", "SCOPE", .Fixed { pt: COL_LINK_SCOPE }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "name", "NAME", .Fixed { pt: COL_LINK_NAME }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "target", "TARGET / REF", .Fixed { pt: COL_LINK_TARGET }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "resolved", "RESOLVED", .Fill, HEADER_H, header_text, clip_style)
+        }
+        v.col("link-rows", ui.Box { h: .Fill, w: .Fill, gap: 0.0, style: clip_style }) { mut v =>
+            if n == 0 {
+                v.text("empty", "No flakes or links found.", empty_style)
+            } else {
+                for i in start..end {
+                    let e = s.links.entries[i].clone()
+                    let is_sel = i == sel
+                    let row_style = if is_sel { sel_row } else { idle_row }
+                    let resolved = if e.dangling { "dangling" } else if e.kind is .Store { "flake.nix" } else if e.resolved.len() > 0 { e.resolved.clone() } else { "--" }
+                    let kind_style = match e.kind {
+                        .Store => cell_ok
+                        .Registry => cell_accent
+                        .Symlink => cell_link
+                    }
+                    let name_style = if is_sel { cell_bold } else { cell_muted }
+                    let target_style = if is_sel { cell_text } else { cell_subtle }
+                    let resolved_style = if e.dangling { cell_danger } else if is_sel { cell_text } else { cell_muted }
+                    let cursor = if is_sel { ">" } else { " " }
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, style: row_style, align: .Center, gap: CELL_GAP }) { mut v =>
+                        v.on_click(Msg.SelectLink(i))
+                        table_cell(mut v, "cur", cursor, .Fixed { pt: COL_CURSOR }, ROW_H, cell_accent, clip_style)
+                        table_cell(mut v, "type", e.kind.label(), .Fixed { pt: COL_LINK_TYPE }, ROW_H, kind_style, clip_style)
+                        table_cell(mut v, "scope", e.scope, .Fixed { pt: COL_LINK_SCOPE }, ROW_H, cell_muted, clip_style)
+                        table_cell(mut v, "name", e.name, .Fixed { pt: COL_LINK_NAME }, ROW_H, name_style, clip_style)
+                        table_cell(mut v, "target", e.target, .Fixed { pt: COL_LINK_TARGET }, ROW_H, target_style, clip_style)
+                        table_cell(mut v, "resolved", resolved, .Fill, ROW_H, resolved_style, clip_style)
+                    }
                 }
             }
         }
-    }
-    if n > 0 && link_sel < n {
-        let e = s.links.entries[link_sel].clone()
-        v.text("detail", "Kind: ${e.kind.label()}  Scope: ${e.scope}  Name: ${e.name}", v.style(ui.Style { color: .Some(t.muted) }))
-        v.text("target", "Target: ${e.target}", v.style(ui.Style { color: .Some(t.text) }))
-        v.text("resolved", "Resolved: ${if e.dangling { "dangling" } else { if e.resolved.len() > 0 { e.resolved } else { "--" } }}", v.style(ui.Style { color: .Some(t.text) }))
+        bind_wheel(mut v)
+        if n > 0 && sel < n {
+            let e = s.links.entries[sel].clone()
+            let resolved = if e.dangling { "dangling" } else if e.kind is .Store { "flake.nix" } else if e.resolved.len() > 0 { e.resolved.clone() } else { "--" }
+            let resolved_style = if e.dangling { cell_danger } else { value_style }
+            v.row("link-detail", ui.Box { h: .Fixed { pt: 22.0 }, w: .Fill, gap: CELL_GAP, align: .Center, style: clip_style }) { mut v =>
+                table_cell(mut v, "label", "Selection", .Fixed { pt: 72.0 }, 22.0, label_style, clip_style)
+                table_cell(mut v, "value", "${e.kind.label()} · ${e.scope} · ${e.name}", .Fill, 22.0, value_style, clip_style)
+            }
+            v.row("link-target", ui.Box { h: .Fixed { pt: 22.0 }, w: .Fill, gap: CELL_GAP, align: .Center, style: clip_style }) { mut v =>
+                table_cell(mut v, "label", "Target", .Fixed { pt: 72.0 }, 22.0, label_style, clip_style)
+                table_cell(mut v, "value", e.target, .Fill, 22.0, value_style, clip_style)
+            }
+            v.row("link-resolved", ui.Box { h: .Fixed { pt: 22.0 }, w: .Fill, gap: CELL_GAP, align: .Center, style: clip_style }) { mut v =>
+                table_cell(mut v, "label", "Resolved", .Fixed { pt: 72.0 }, 22.0, label_style, clip_style)
+                table_cell(mut v, "value", resolved, .Fill, 22.0, resolved_style, clip_style)
+            }
+        }
     }
 }
 
-priv fn draw_detail(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn draw_detail(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let title_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let meta_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let mode_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let empty_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let header_text = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let cell_text = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.text) })
+    let cell_muted = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let cell_subtle = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.subtle) })
+    let cell_accent = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.accent) })
+    let heading_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let note_style = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(t.subtle) })
+    let clip_style = v.style(ui.Style { clip_children: true })
+    let panel_style = mel_panel_style(mut v, t)
+    let header_style = mel_header_style(mut v, t)
+    let sel_row = mel_row_style(mut v, t, true)
+    let idle_row = mel_row_style(mut v, t, false)
+    let heading_row = v.style(ui.Style { bg: .Some(t.surface), radius: 2.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let input_st = mel_field_style(mut v, t)
+    let vis = detail_visible_rows(s)
+    let total = vis.len()
+    let sel_pos = visible_position(vis.view_of(), s.detail.selected)
+    let start = list_start(s.detail_scroll, total)
+    let end = if start + LIST_RENDER > total { total } else { start + LIST_RENDER }
     v.row("detail-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        v.text("title", s.detail.title, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.text) }))
+        v.text("title", s.detail.title, title_style)
         v.space()
-        v.button("back", "Back", Msg.BackToMain)
+        mel_button(mut v, "back", "Back", t, false, Msg.BackToMain)
+    }
+    v.row("detail-toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("detail-search", "Filter", s.detail.query, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: 30.0 }, style: input_st }, |move text| Msg.DetailSearchChanged(move text))
+        if s.detail.query.len() > 0 { mel_button(mut v, "detail-clear", "Clear", t, false, Msg.ClearDetailSearch) }
+        let pos = if total == 0 { "0/0" } else { "${sel_pos + 1}/${total}" }
+        v.text("detail-count", "${total} rows  ·  ${pos}", meta_style)
+        if s.detail_search_focused { v.text("filter-mode", "INSERT /  Enter·Esc", mode_style) }
     }
     if s.detail.error.len() > 0 {
-        v.label("Error: ${s.detail.error}")
+        let err_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.danger) })
+        v.text("detail-error", "Error: ${s.detail.error}", err_style)
     }
-    v.scroll("detail-list", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-        if s.detail.rows.len() == 0 {
-            v.label("No data.")
-        } else {
-            for i in 0..s.detail.rows.len() {
-                let r = s.detail.rows[i].clone()
-                let is_sel = i == s.detail.selected
-                let row_style = v.style(ui.Style {
-                    bg: .Some(if is_sel { t.surface } else { t.bg })
-                    hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
-                    radius: 4.0
-                    pad: ui.Insets.xy(8.0, 4.0)
-                })
-                let text_style = v.style(ui.Style {
-                    font: if r.heading { ui.Font.sized(13.0, ui.FACE_SEMIBOLD) } else { ui.Font.sized(13.0, ui.FACE_MONO) }
-                    color: .Some(if r.heading { t.text } else if is_sel { t.text } else { t.muted })
-                })
-                v.row_ix(i, ui.Box { style: row_style, gap: 4.0 }) { mut v =>
-                    v.on_click(Msg.SelectDetail(i))
-                    v.text("row", r.text, text_style)
+    v.col("detail-list", ui.Box { h: .Fill, w: .Fill, gap: 4.0, style: panel_style }) { mut v =>
+        if s.detail.kind is .GcRoots {
+            v.row("detail-columns", ui.Box { h: .Fixed { pt: HEADER_H }, w: .Fill, gap: CELL_GAP, align: .Center, style: header_style }) { mut v =>
+                table_cell(mut v, "cur", "", .Fixed { pt: COL_CURSOR }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "kind", "KIND", .Fixed { pt: COL_ROOT_KIND }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "root", "ROOT", .Fixed { pt: COL_ROOT_PATH }, HEADER_H, header_text, clip_style)
+                table_cell(mut v, "target", "TARGET STORE PATH", .Fill, HEADER_H, header_text, clip_style)
+            }
+        }
+        v.col("detail-rows", ui.Box { h: .Fill, w: .Fill, gap: 0.0, style: clip_style }) { mut v =>
+            if total == 0 {
+                v.text("empty", "No data.", empty_style)
+            } else {
+                for pos in start..end {
+                    let i = vis[pos]
+                    let r = s.detail.rows[i].clone()
+                    let is_sel = i == s.detail.selected && !r.heading && !r.note
+                    let cursor = if is_sel { ">" } else { " " }
+                    if r.heading {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, style: heading_row, align: .Center, gap: CELL_GAP }) { mut v =>
+                            v.on_click(Msg.SelectDetail(i))
+                            v.text("row", r.text, heading_style)
+                        }
+                    } else if r.note {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, style: idle_row, align: .Center, gap: CELL_GAP }) { mut v =>
+                            v.on_click(Msg.SelectDetail(i))
+                            v.text("row", r.text, note_style)
+                        }
+                    } else {
+                        let row_style = if is_sel { sel_row } else { idle_row }
+                        let fg = if is_sel { cell_text } else { cell_muted }
+                        let faint = if is_sel { cell_text } else { cell_subtle }
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, style: row_style, align: .Center, gap: CELL_GAP }) { mut v =>
+                            v.on_click(Msg.SelectDetail(i))
+                            table_cell(mut v, "cur", cursor, .Fixed { pt: COL_CURSOR }, ROW_H, cell_accent, clip_style)
+                            match r.kind {
+                                .GcRoot => {
+                                    let kind_style = if r.c1 == "System" { cell_accent } else if r.c1 == "Home" { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.ok) }) } else if r.c1 == "Profile" { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.link) }) } else if r.c1 == "Devenv" { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.warn) }) } else { faint }
+                                    table_cell(mut v, "kind", r.c1, .Fixed { pt: COL_ROOT_KIND }, ROW_H, kind_style, clip_style)
+                                    table_cell(mut v, "root", r.c2, .Fixed { pt: COL_ROOT_PATH }, ROW_H, fg, clip_style)
+                                    let target_style = if r.c3 == "dangling" { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.danger) }) } else { faint }
+                                    table_cell(mut v, "target", r.c3, .Fill, ROW_H, target_style, clip_style)
+                                }
+                                .App => {
+                                    table_cell(mut v, "app", r.c1, .Fixed { pt: 190.0 }, ROW_H, if is_sel { cell_text } else { cell_muted }, clip_style)
+                                    table_cell(mut v, "version", r.c2, .Fixed { pt: 240.0 }, ROW_H, faint, clip_style)
+                                    table_cell(mut v, "path", r.c3, .Fill, ROW_H, faint, clip_style)
+                                }
+                                .Service | .Process | .Task => {
+                                    let kind_style = if r.kind is .Service { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.warn) }) } else if r.kind is .Process { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.ok) }) } else { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.link) }) }
+                                    table_cell(mut v, "name", r.c1, .Fixed { pt: 250.0 }, ROW_H, if is_sel { cell_text } else { cell_muted }, clip_style)
+                                    table_cell(mut v, "kind", r.c2, .Fixed { pt: 90.0 }, ROW_H, kind_style, clip_style)
+                                    table_cell(mut v, "detail", r.c3, .Fill, ROW_H, faint, clip_style)
+                                }
+                                .Env => {
+                                    table_cell(mut v, "key", r.c1, .Fixed { pt: 230.0 }, ROW_H, cell_accent, clip_style)
+                                    table_cell(mut v, "value", r.c2, .Fill, ROW_H, fg, clip_style)
+                                    table_cell(mut v, "note", r.c3, .Fixed { pt: 120.0 }, ROW_H, faint, clip_style)
+                                }
+                                .Dir => {
+                                    table_cell(mut v, "name", r.c1, .Fixed { pt: 105.0 }, ROW_H, fg, clip_style)
+                                    table_cell(mut v, "meta", r.c2, .Fixed { pt: 120.0 }, ROW_H, faint, clip_style)
+                                    table_cell(mut v, "detail", r.c3, .Fill, ROW_H, faint, clip_style)
+                                }
+                                .Root => {
+                                    table_cell(mut v, "root", r.c1, .Fixed { pt: 270.0 }, ROW_H, fg, clip_style)
+                                    let state_style = if r.c2 == "dangling" { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.danger) }) } else { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.ok) }) }
+                                    table_cell(mut v, "state", r.c2, .Fixed { pt: 80.0 }, ROW_H, state_style, clip_style)
+                                    table_cell(mut v, "detail", r.c3, .Fill, ROW_H, faint, clip_style)
+                                }
+                                .Path => {
+                                    table_cell(mut v, "label", r.c1, .Fixed { pt: 80.0 }, ROW_H, cell_subtle, clip_style)
+                                    table_cell(mut v, "path", r.c3, .Fill, ROW_H, fg, clip_style)
+                                }
+                                .Meta => {
+                                    table_cell(mut v, "label", r.c1, .Fixed { pt: 120.0 }, ROW_H, cell_subtle, clip_style)
+                                    table_cell(mut v, "value", r.c3, .Fill, ROW_H, fg, clip_style)
+                                }
+                                .File => {
+                                    table_cell(mut v, "path", r.c1, .Fixed { pt: 340.0 }, ROW_H, fg, clip_style)
+                                    table_cell(mut v, "detail", r.c3, .Fill, ROW_H, faint, clip_style)
+                                }
+                                .Plain => {
+                                    table_cell(mut v, "text", r.text, .Fill, ROW_H, fg, clip_style)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+        bind_wheel(mut v)
     }
     v.row("detail-actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        if has_selected_service(s) {
-            v.button("unit", "Inspect unit", Msg.InspectUnit)
-        }
-        if has_selected_path(s) {
-            v.button("whyrow", "Why depends (row)", Msg.WhyDepends)
-        }
-        v.button("back2", "Back", Msg.BackToMain)
+        if has_selected_service(s) { mel_button(mut v, "unit", "Inspect unit", t, false, Msg.InspectUnit) }
+        if has_selected_path(s) { mel_button(mut v, "whyrow", "Why depends w", t, false, Msg.WhyDepends) }
+        v.space()
+        mel_button(mut v, "back2", "Back h/Esc", t, false, Msg.BackToMain)
     }
+    draw_status(s, mut v, t)
+    draw_hints(s, mut v, t)
 }
 
-priv fn draw_confirm(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
-    v.row("confirm-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        v.text("title", "Confirm: ${s.confirm.title}", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) }))
-        v.space()
-        v.button("cancel", "Cancel", Msg.CancelModal)
+priv fn draw_reclaim(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let title_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let meta_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let accent_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let empty_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let header_text = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let cell_text = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.text) })
+    let cell_muted = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.muted) })
+    let cell_subtle = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.subtle) })
+    let cell_accent = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.accent) })
+    let cell_ok = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.ok) })
+    let clip_style = v.style(ui.Style { clip_children: true })
+    let panel_style = mel_panel_style(mut v, t)
+    let header_style = mel_header_style(mut v, t)
+    let sel_row = mel_row_style(mut v, t, true)
+    let idle_row = mel_row_style(mut v, t, false)
+    let items = reclaim_items(s)
+    let n = items.len()
+    let sel = clamp_index(s.reclaim_selected, n)
+    let start = list_start(s.reclaim_scroll, n)
+    let end = if start + LIST_RENDER > n { n } else { start + LIST_RENDER }
+    let sys_sum = nixgen.model.reclaim_summary(s.system.view_of())
+    let home_gens = standalone_home_gens(s)
+    let home_sum = nixgen.model.reclaim_summary(home_gens.view_of())
+    let count = sys_sum.count + home_sum.count
+    let bytes = sys_sum.bytes + home_sum.bytes
+    let pending = sys_sum.pending + home_sum.pending
+    let estimate = if count == 0 {
+        "0 B"
+    } else if pending > 0 {
+        "at least ${nixgen.model.format_size(bytes)} (${pending} pending)"
+    } else {
+        "${nixgen.model.format_size(bytes)} upper bound"
     }
-    v.scroll("confirm-list", ui.Box { h: .Fixed { pt: 260.0 }, w: .Fill }) { mut v =>
-        for line in s.confirm.rows {
-            v.label(line)
+    v.row("reclaim-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", "Reclaim estimate", title_style)
+        v.text("summary", "${count} old generations  ·  ${estimate}", accent_style)
+        v.space()
+        mel_button(mut v, "back", "Back", t, false, Msg.BackToMain)
+    }
+    v.text("reclaim-note", "Upper bound only: shared closures are counted per generation; actual GC savings may be lower.", meta_style)
+    v.col("reclaim-list", ui.Box { h: .Fill, w: .Fill, gap: 4.0, style: panel_style }) { mut v =>
+        v.row("reclaim-columns", ui.Box { h: .Fixed { pt: HEADER_H }, w: .Fill, gap: CELL_GAP, align: .Center, style: header_style }) { mut v =>
+            table_cell(mut v, "cur", "", .Fixed { pt: COL_CURSOR }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "kind", "KIND", .Fixed { pt: 82.0 }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "gen", "GEN", .Fixed { pt: 56.0 }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "date", "DATE", .Fixed { pt: COL_DATE }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "closure", "CLOSURE", .Fixed { pt: COL_SIZE }, HEADER_H, header_text, clip_style)
+            table_cell(mut v, "path", "STORE PATH", .Fill, HEADER_H, header_text, clip_style)
+        }
+        v.col("reclaim-rows", ui.Box { h: .Fill, w: .Fill, gap: 0.0, style: clip_style }) { mut v =>
+            if n == 0 {
+                v.text("empty", "No old generations to reclaim. Current and booted generations are kept.", empty_style)
+            } else {
+                for i in start..end {
+                    let item = items[i]
+                    let g = item.generation
+                    let is_sel = i == sel
+                    let row_style = if is_sel { sel_row } else { idle_row }
+                    let fg = if is_sel { cell_text } else { cell_muted }
+                    let kind_style = if item.kind is .System { cell_accent } else { cell_ok }
+                    let cursor = if is_sel { ">" } else { " " }
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, style: row_style, align: .Center, gap: CELL_GAP }) { mut v =>
+                        v.on_click(Msg.SelectReclaim(i))
+                        table_cell(mut v, "cur", cursor, .Fixed { pt: COL_CURSOR }, ROW_H, cell_accent, clip_style)
+                        table_cell(mut v, "kind", item.kind.label(), .Fixed { pt: 82.0 }, ROW_H, kind_style, clip_style)
+                        table_cell(mut v, "gen", "${g.number}", .Fixed { pt: 56.0 }, ROW_H, fg, clip_style)
+                        table_cell(mut v, "date", g.date, .Fixed { pt: COL_DATE }, ROW_H, fg, clip_style)
+                        table_cell(mut v, "closure", closure_size_text(s, g), .Fixed { pt: COL_SIZE }, ROW_H, fg, clip_style)
+                        table_cell(mut v, "path", g.store_path, .Fill, ROW_H, if is_sel { cell_text } else { cell_subtle }, clip_style)
+                    }
+                }
+            }
+        }
+        bind_wheel(mut v)
+    }
+    v.row("reclaim-actions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        mel_button(mut v, "del", "Delete d", t, false, Msg.DeleteSelected)
+        mel_button(mut v, "delall", "Delete all old D", t, false, Msg.DeleteAllOld)
+        mel_button(mut v, "gc", "Collect garbage c", t, false, Msg.CollectGarbage)
+        mel_button(mut v, "opt", "Optimise p", t, false, Msg.Optimise)
+        mel_button(mut v, "sizes", "Sizes s", t, false, Msg.LoadSizes)
+        mel_button(mut v, "reload", "Reload r", t, false, Msg.Reload)
+        mel_button(mut v, "help", "Help ?", t, false, Msg.Help)
+    }
+    draw_status(s, mut v, t)
+    draw_hints(s, mut v, t)
+}
+
+priv fn draw_confirm(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let title_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.danger) })
+    let meta_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let preview_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let clip_style = v.style(ui.Style { clip_children: true })
+    let panel_style = mel_panel_style(mut v, t)
+    let input_st = mel_field_style(mut v, t)
+    v.row("confirm-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", "Danger: ${s.confirm.title}", title_style)
+        v.space()
+        mel_button(mut v, "cancel", "Cancel Esc", t, false, Msg.CancelModal)
+    }
+    v.col("confirm-panel", ui.Box { h: .Fill, w: .Fill, gap: 4.0, style: panel_style }) { mut v =>
+        let lines = s.confirm.rows.len()
+        let line_h: f32 = 22.0
+        let content_h = if lines == 0 { 22.0 } else { lines.to_f32() * line_h }
+        v.scroll("confirm-list", ui.Box { h: .Fill, w: .Fill, style: clip_style }) { mut v =>
+            v.col("confirm-lines", ui.Box { w: .Fill, h: .Fixed { pt: content_h }, gap: 0.0 }) { mut v =>
+                if lines == 0 {
+                    v.text("empty", "No preview rows.", preview_style)
+                } else {
+                    for i in 0..lines {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: line_h }, w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                            v.text("line", s.confirm.rows[i], preview_style)
+                        }
+                    }
+                }
+            }
         }
     }
     if s.confirm.error.len() > 0 {
-        v.label("Error: ${s.confirm.error}")
+        let err_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(t.danger) })
+        v.text("confirm-error", s.confirm.error, err_style)
     }
     v.row("confirm-input", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.field("confirm-field", "Type ${s.confirm.word}", s.confirm.input, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 260.0 }, h: ui.Sizing.Fixed { pt: 32.0 } }, |move text| Msg.ConfirmChanged(move text))
-        v.button("submit", "Run", Msg.ConfirmSubmit)
-        v.button("cancel2", "Cancel", Msg.CancelModal)
+        v.field("confirm-field", "Type ${s.confirm.word}", s.confirm.input, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 320.0 }, h: ui.Sizing.Fixed { pt: 32.0 }, style: input_st }, |move text| Msg.ConfirmChanged(move text))
+        mel_button(mut v, "submit", "Run", t, true, Msg.ConfirmSubmit)
+        mel_button(mut v, "cancel2", "Cancel", t, false, Msg.CancelModal)
     }
-    v.label("Type the exact word to run the action. Esc cancels.")
+    v.text("confirm-note", "Type ${s.confirm.word} exactly to run. Enter submits; Esc cancels.", meta_style)
+    draw_hints(s, mut v, t)
 }
 
-priv fn draw_why_prompt(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn draw_why_prompt(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let title_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let meta_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let panel_style = mel_panel_style(mut v, t)
+    let input_st = mel_field_style(mut v, t)
     v.row("why-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        v.text("title", "Why depends — ${s.why_label}", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.text) }))
+        v.text("title", "Why depends — ${s.why_label}", title_style)
         v.space()
-        v.button("cancel", "Cancel", Msg.WhyCancel)
+        mel_button(mut v, "cancel", "Cancel Esc", t, false, Msg.WhyCancel)
     }
-    v.label("Root: ${s.why_root}")
-    if s.why_error.len() > 0 { v.label("Error: ${s.why_error}") }
-    v.row("why-input", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.field("why-field", "Dependency path", s.why_input, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 420.0 }, h: ui.Sizing.Fixed { pt: 32.0 } }, |move text| Msg.WhyInputChanged(move text))
+    v.col("why-panel", ui.Box { h: .Fill, w: .Fill, gap: 4.0, style: panel_style }) { mut v =>
+        v.text("why-root", "Root: ${s.why_root}", meta_style)
+        if s.why_error.len() > 0 {
+            let err_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.danger) })
+            v.text("why-error", "Error: ${s.why_error}", err_style)
+        }
+        v.row("why-input", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("why-field", "Dependency path", s.why_input, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 520.0 }, h: ui.Sizing.Fixed { pt: 32.0 }, style: input_st }, |move text| Msg.WhyInputChanged(move text))
+            mel_button(mut v, "run", "Run", t, true, Msg.WhySubmit)
+            mel_button(mut v, "cancel2", "Cancel", t, false, Msg.WhyCancel)
+        }
+        v.text("why-note", "Enter a dependency store path or package name, then press Enter or Run.", meta_style)
     }
-    v.label("Enter dependency store path, then press Run.")
-    v.button("run", "Run", Msg.WhySubmit)
-    v.button("cancel2", "Cancel", Msg.WhyCancel)
+    draw_hints(s, mut v, t)
+}
+
+priv fn draw_help(s: State, mut v: ui.View<Msg>, t: Palette) {
+    let title_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let meta_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted) })
+    let heading_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.accent) })
+    let text_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.text) })
+    let note_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.subtle) })
+    let clip_style = v.style(ui.Style { clip_children: true })
+    let panel_style = mel_panel_style(mut v, t)
+    let lines = help_lines()
+    let n = lines.len()
+    let start = list_start(s.help_scroll, n)
+    let end = if start + LIST_RENDER > n { n } else { start + LIST_RENDER }
+    v.row("help-header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", "Help — key bindings", title_style)
+        v.space()
+        v.text("help-pos", "${start + 1}/${n}", meta_style)
+        mel_button(mut v, "close", "Close ?", t, false, Msg.Help)
+    }
+    v.col("help-list", ui.Box { h: .Fill, w: .Fill, gap: 0.0, style: panel_style }) { mut v =>
+        v.col("help-rows", ui.Box { h: .Fill, w: .Fill, gap: 0.0, style: clip_style }) { mut v =>
+            for i in start..end {
+                let line = lines[i]
+                let is_heading = line.len() > 0 && line.byte(0) != 32u8
+                let style = if is_heading { heading_style } else if line.len() == 0 { note_style } else { text_style }
+                v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                    v.text("line", line, style)
+                }
+            }
+        }
+        bind_wheel(mut v)
+    }
+    draw_hints(s, mut v, t)
+}
+
+priv fn handle_key_escape(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.pending_g = false
+    match s.screen {
+        .Main => {
+            if s.search.len() > 0 {
+                s.search = ""
+                s.selected = 0u64
+                s.scroll_top = 0u64
+                update_matches(mut s)
+            }
+            s.search_focused = false
+            s.status = ""
+        }
+        .Detail => {
+            if s.detail.query.len() > 0 || s.detail_search_focused {
+                s.detail.query = ""
+                s.detail.selected = 0u64
+                s.detail_scroll = 0u64
+                normalize_detail_selection(mut s)
+            } else {
+                s.screen = .Main
+                s.status = ""
+            }
+            s.detail_search_focused = false
+        }
+        .Reclaim => {
+            s.screen = .Main
+            s.status = ""
+        }
+        .Help => {
+            let back = s.help_back
+            s.screen = back
+            s.help_back = .Main
+            s.help_scroll = 0u64
+            s.status = ""
+        }
+        .Confirm => {
+            let back = s.confirm_back
+            s.screen = back
+            s.confirm_back = .Main
+            s.confirm = ConfirmState.new()
+            s.status = ""
+        }
+        .WhyPrompt => {
+            s.screen = .Main
+            s.why_error = ""
+            s.status = ""
+        }
+    }
+    cmds.focus(ui.Id.none())
+    move cmds
+}
+
+priv fn handle_key_back(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.pending_g = false
+    match s.screen {
+        .Detail => {
+            s.screen = .Main
+            s.detail_search_focused = false
+            s.status = ""
+        }
+        .Reclaim => {
+            s.screen = .Main
+            s.status = ""
+        }
+        .Help => {
+            let back = s.help_back
+            s.screen = back
+            s.help_back = .Main
+            s.help_scroll = 0u64
+            s.status = ""
+        }
+        _ => ()
+    }
+    cmds.focus(ui.Id.none())
+    move cmds
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { nixgen.nix.NixBackend } {
     match msg {
         .SelectTab(tab) => {
-            s.tab = tab
-            reset_tab_selection(mut s)
-            s.screen = .Main
-            if tab is .Links { load_links(mut s) }
-            s.status = ""
+            select_tab(mut s, tab)
         }
         .SelectRow(i) => {
             let n = active_len(s)
-            if i < n { s.selected = i }
+            if i < n {
+                s.selected = i
+                s.scroll_top = ensure_scroll(s.scroll_top, s.selected, n)
+            }
+            s.search_focused = false
+            s.pending_g = false
+            cmds.focus(ui.Id.none())
         }
         .SelectLink(i) => {
-            let n = s.links.entries.len()
-            if i < n { s.link_selected = i }
+            let n = links_count(s)
+            if i < n {
+                s.link_selected = i
+                s.links_scroll = ensure_scroll(s.links_scroll, s.link_selected, n)
+            }
+            s.pending_g = false
+            cmds.focus(ui.Id.none())
+        }
+        .SelectReclaim(i) => {
+            let n = reclaim_len(s)
+            if i < n {
+                s.reclaim_selected = i
+                s.reclaim_scroll = ensure_scroll(s.reclaim_scroll, s.reclaim_selected, n)
+            }
+            s.pending_g = false
+            cmds.focus(ui.Id.none())
         }
         .SelectDetail(i) => {
-            if i < s.detail.rows.len() { s.detail.selected = i }
+            if i < s.detail.rows.len() {
+                let r = s.detail.rows[i]
+                if !r.heading && !r.note {
+                    s.detail.selected = i
+                    ensure_detail_visible(mut s)
+                }
+            }
+            s.detail_search_focused = false
+            s.pending_g = false
+            cmds.focus(ui.Id.none())
         }
         .SearchChanged(text) => {
-            if is_gen_tab(s) { set_search(mut s, text) }
+            if is_gen_tab(s) {
+                set_search(mut s, text)
+                s.search_focused = true
+            }
         }
         .ClearSearch => {
             s.search = ""
+            s.selected = 0u64
+            s.scroll_top = 0u64
+            s.search_focused = false
             update_matches(mut s)
+            cmds.focus(ui.Id.none())
         }
-        .Reload => {
-            if s.tab is .Links { load_links(mut s); s.status = "Reloaded links" }
-            else { reload_generations(mut s) }
-        }
-        .LoadSizes => { load_sizes(mut s) }
-        .ToggleMark => {
-            if !is_gen_tab(s) { return move cmds }
-            if active_len(s) == 0 { return move cmds }
-            let g = active_generation(s, s.selected)
-            match s.marked {
-                .Some(n) => if n == g.number { s.marked = .None } else { s.marked = .Some(g.number) }
-                .None => s.marked = .Some(g.number)
+        .DetailSearchChanged(text) => {
+            if s.screen is .Detail {
+                set_detail_search(mut s, text)
+                s.detail_search_focused = true
             }
         }
-        .Compare => { open_compare(mut s) }
+        .ClearDetailSearch => {
+            s.detail.query = ""
+            s.detail.selected = 0u64
+            s.detail_scroll = 0u64
+            s.detail_search_focused = false
+            normalize_detail_selection(mut s)
+            cmds.focus(ui.Id.none())
+        }
+        .Reload => {
+            match s.screen {
+                .Detail => reload_detail(mut s)
+                .Reclaim => {
+                    reload_generations(mut s)
+                    s.reclaim_selected = clamp_index(s.reclaim_selected, reclaim_len(s))
+                    s.reclaim_scroll = ensure_scroll(s.reclaim_scroll, s.reclaim_selected, reclaim_len(s))
+                    s.status = "Reloaded generations"
+                }
+                _ => {
+                    if s.tab is .Links {
+                        load_links(mut s)
+                        s.status = "Reloaded links"
+                    } else {
+                        reload_generations(mut s)
+                    }
+                }
+            }
+        }
+        .LoadSizes => {
+            return start_size_load(mut s, move cmds)
+        }
+        .SizeStep => {
+            if s.size_queue.len() > 0 {
+                let queued: Option<str> = try { Option<str>.Some(s.size_queue.pop()?) } catch {
+                    NotFound {} => Option<str>.None,
+                }
+                match queued {
+                    .Some(path) => apply_one_size(mut s, path)
+                    .None => ()
+                }
+            }
+            let remaining = s.size_queue.len()
+            if remaining == 0 {
+                if s.size_total == 0 {
+                    s.status = "Sizes already loaded"
+                } else if s.size_errors > 0 {
+                    s.status = "Loaded sizes with ${s.size_errors} error(s)"
+                } else {
+                    s.status = "Loaded sizes for ${s.size_total} paths"
+                }
+            } else {
+                let done = s.size_total - remaining
+                s.status = "Loading sizes ${done}/${s.size_total}..."
+                cmds.after(std.time.millis(1), Msg.SizeStep)
+            }
+        }
+        .ToggleMark => {
+            toggle_mark(mut s)
+        }
+        .Compare => {
+            open_compare(mut s)
+        }
         .Overview => {
             open_overview(mut s, s.tab)
         }
-        .InspectUnit => { open_unit_detail(mut s) }
-        .WhyInputChanged(text) => { s.why_input = text }
+        .InspectUnit => {
+            open_unit_detail(mut s)
+        }
+        .WhyInputChanged(text) => {
+            s.why_input = text
+        }
         .WhyDepends => {
             if s.screen is .Detail {
                 run_detail_why(mut s)
@@ -1040,21 +2654,263 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 open_why_prompt(mut s)
             }
         }
-        .WhySubmit => { submit_why(mut s) }
-        .WhyCancel => { s.screen = .Main; s.why_error = "" }
-        .Help => { open_help(mut s) }
-        .GcRoots => { open_gc_roots(mut s) }
-        .Reclaim => { open_reclaim(mut s) }
-        .DeleteSelected => { open_delete_selected_confirm(mut s) }
-        .DeleteAllOld => { open_delete_all_old_confirm(mut s) }
-        .CollectGarbage => { open_collect_garbage_confirm(mut s) }
-        .Optimise => { open_optimise_confirm(mut s) }
-        .ConfirmChanged(text) => { s.confirm.input = text }
-        .ConfirmSubmit => { submit_confirm(mut s) }
-        .CancelModal => { s.screen = .Main; s.confirm = ConfirmState.new() }
-        .CloseDetail => { s.screen = .Main }
-        .BackToMain => { s.screen = .Main }
-        .Quit => { cmds.quit() }
+        .WhySubmit => {
+            submit_why(mut s)
+        }
+        .WhyCancel => {
+            s.screen = .Main
+            s.why_error = ""
+            s.pending_g = false
+        }
+        .Help => {
+            open_help(mut s)
+        }
+        .GcRoots => {
+            open_gc_roots(mut s)
+        }
+        .Reclaim => {
+            return enter_reclaim(mut s, move cmds)
+        }
+        .DeleteSelected => {
+            if s.screen is .Reclaim {
+                delete_selected_reclaim_confirm(mut s)
+            } else {
+                open_delete_selected_confirm(mut s)
+            }
+        }
+        .DeleteAllOld => {
+            open_delete_all_old_confirm(mut s)
+        }
+        .CollectGarbage => {
+            open_collect_garbage_confirm(mut s)
+        }
+        .Optimise => {
+            open_optimise_confirm(mut s)
+        }
+        .ConfirmChanged(text) => {
+            s.confirm.input = text
+        }
+        .ConfirmSubmit => {
+            submit_confirm(mut s)
+        }
+        .CancelModal => {
+            let back = s.confirm_back
+            s.screen = back
+            s.confirm_back = .Main
+            s.confirm = ConfirmState.new()
+            s.pending_g = false
+            s.status = ""
+        }
+        .CloseDetail => {
+            s.screen = .Main
+            s.pending_g = false
+            s.detail_search_focused = false
+        }
+        .BackToMain => {
+            s.screen = .Main
+            s.pending_g = false
+            s.detail_search_focused = false
+            s.status = ""
+        }
+        .Quit => {
+            cmds.quit()
+        }
+        .Key(action) => {
+            if !(action is .GPrefix) {
+                s.pending_g = false
+            }
+            match action {
+                .Down => move_current_down(mut s, 1u64)
+                .Up => move_current_up(mut s, 1u64)
+                .PageDown => move_current_down(mut s, PAGE_ROWS)
+                .PageUp => move_current_up(mut s, PAGE_ROWS)
+                .HalfDown => move_current_down(mut s, HALF_ROWS)
+                .HalfUp => move_current_up(mut s, HALF_ROWS)
+                .GPrefix => {
+                    if s.pending_g {
+                        s.pending_g = false
+                        jump_current_top(mut s)
+                    } else {
+                        s.pending_g = true
+                    }
+                }
+                .Top => jump_current_top(mut s)
+                .Bottom => jump_current_bottom(mut s)
+                .PrevTab => {
+                    if s.screen is .Main {
+                        select_tab(mut s, prev_tab(s.tab))
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .NextTab => {
+                    if s.screen is .Main {
+                        select_tab(mut s, next_tab(s.tab))
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .TabSystem => {
+                    if s.screen is .Main {
+                        select_tab(mut s, .System)
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .TabHome => {
+                    if s.screen is .Main {
+                        select_tab(mut s, .Home)
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .TabDevenv => {
+                    if s.screen is .Main {
+                        select_tab(mut s, .Devenv)
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .TabLinks => {
+                    if s.screen is .Main {
+                        select_tab(mut s, .Links)
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .Search => {
+                    if s.screen is .Main {
+                        if !is_gen_tab(s) {
+                            s.status = "Search is only available on generation tabs"
+                        } else {
+                            s.search_focused = true
+                            s.status = ""
+                            cmds.focus(ui.key("root").child("toolbar").child("search"))
+                        }
+                    } else if s.screen is .Detail {
+                        s.detail_search_focused = true
+                        s.status = ""
+                        cmds.focus(ui.key("root").child("detail-toolbar").child("detail-search"))
+                    }
+                }
+                .Activate => {
+                    match s.screen {
+                        .Main => {
+                            if s.search_focused {
+                                s.search_focused = false
+                                cmds.focus(ui.Id.none())
+                            } else if s.tab is .Devenv {
+                                open_overview(mut s, .Devenv)
+                            } else if s.tab is .Links {
+                                ()
+                            } else {
+                                open_compare(mut s)
+                            }
+                        }
+                        .Detail => {
+                            if s.detail_search_focused {
+                                s.detail_search_focused = false
+                                cmds.focus(ui.Id.none())
+                            } else if s.detail.kind is .UnitDetail {
+                                s.screen = .Main
+                                s.status = ""
+                            } else if s.detail.kind is .SystemOverview {
+                                open_unit_detail(mut s)
+                            }
+                        }
+                        .Confirm => {
+                            submit_confirm(mut s)
+                        }
+                        .WhyPrompt => {
+                            submit_why(mut s)
+                        }
+                        _ => ()
+                    }
+                }
+                .Back => {
+                    return handle_key_back(mut s, move cmds)
+                }
+                .Forward => {
+                    if s.screen is .Main {
+                        select_tab(mut s, next_tab(s.tab))
+                        cmds.focus(ui.Id.none())
+                    }
+                }
+                .Escape => {
+                    return handle_key_escape(mut s, move cmds)
+                }
+                .Mark => {
+                    if s.screen is .Main { toggle_mark(mut s) }
+                }
+                .Compare => {
+                    if s.screen is .Main {
+                        if s.tab is .Devenv { open_overview(mut s, .Devenv) }
+                        else if is_gen_tab(s) { open_compare(mut s) }
+                    }
+                }
+                .Overview => {
+                    if s.screen is .Main { open_overview(mut s, s.tab) }
+                }
+                .Why => {
+                    if s.screen is .Detail { run_detail_why(mut s) }
+                    else if s.screen is .Main { open_why_prompt(mut s) }
+                }
+                .Roots => {
+                    if s.screen is .Main { open_gc_roots(mut s) }
+                }
+                .Reclaim => {
+                    if s.screen is .Main {
+                        return enter_reclaim(mut s, move cmds)
+                    }
+                }
+                .Delete => {
+                    if s.screen is .Reclaim {
+                        delete_selected_reclaim_confirm(mut s)
+                    } else if s.screen is .Main {
+                        open_delete_selected_confirm(mut s)
+                    }
+                }
+                .DeleteAll => {
+                    if s.screen is .Main || s.screen is .Reclaim {
+                        open_delete_all_old_confirm(mut s)
+                    }
+                }
+                .CollectGarbage => {
+                    if s.screen is .Main || s.screen is .Reclaim {
+                        open_collect_garbage_confirm(mut s)
+                    }
+                }
+                .Optimise => {
+                    if s.screen is .Reclaim || s.screen is .Main {
+                        open_optimise_confirm(mut s)
+                    }
+                }
+                .Reload => {
+                    if s.screen is .Detail {
+                        reload_detail(mut s)
+                    } else if s.screen is .Reclaim {
+                        reload_generations(mut s)
+                        s.reclaim_selected = clamp_index(s.reclaim_selected, reclaim_len(s))
+                        s.reclaim_scroll = ensure_scroll(s.reclaim_scroll, s.reclaim_selected, reclaim_len(s))
+                        s.status = "Reloaded generations"
+                    } else if s.screen is .Main {
+                        if s.tab is .Links {
+                            load_links(mut s)
+                            s.status = "Reloaded links"
+                        } else {
+                            reload_generations(mut s)
+                        }
+                    }
+                }
+                .LoadSizes => {
+                    if s.screen is .Main || s.screen is .Reclaim {
+                        return start_size_load(mut s, move cmds)
+                    }
+                }
+                .Help => {
+                    if s.screen is .Main || s.screen is .Detail || s.screen is .Reclaim || s.screen is .Help {
+                        open_help(mut s)
+                    }
+                }
+                .Quit => {
+                    cmds.quit()
+                }
+            }
+        }
     }
     move cmds
 }
