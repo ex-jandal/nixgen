@@ -1,8 +1,10 @@
 #+title: nixgen — Nix generation explorer and safe cleanup
-#+author: nix-generation-explorer
+#+author: ex-jandal
 #+startup: overview
 
 * Overview
+
+Repository: [[https://github.com/ex-jandal/nixgen][github.com/ex-jandal/nixgen]]
 
 =nixgen= is a native desktop GUI and terminal UI written in [[https://github.com/grisetio/blood][Blood]]
 for exploring NixOS and Home Manager generations. The native GUI is the default entry point; run
@@ -207,7 +209,14 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
 
 * Install and run
 
-From this flake:
+Clone the repository:
+
+#+begin_src sh
+git clone git@github.com:ex-jandal/nixgen.git
+cd nixgen
+#+end_src
+
+From the checkout (flake):
 
 #+begin_src sh
 nix run .#                 # open the native GUI
@@ -217,11 +226,18 @@ nix develop -c blood test nix_generation_explorer  # project tests with the pinn
 nix flake check            # build/lint/test check
 #+end_src
 
-Or add the flake input and package to a NixOS/Home Manager configuration:
+Or run directly from GitHub without cloning:
+
+#+begin_src sh
+nix run github:ex-jandal/nixgen                 # open the native GUI
+nix run github:ex-jandal/nixgen -- --tui        # run the terminal UI
+#+end_src
+
+Add the flake input and package to a NixOS/Home Manager configuration:
 
 #+begin_src nix
 {
-  inputs.nixgen.url = "path:/path/to/nix-generation-explorer";
+  inputs.nixgen.url = "github:ex-jandal/nixgen";
   # ...
 }
 #+end_src
