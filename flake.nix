@@ -86,11 +86,6 @@
 
       config = lib.mkIf cfg.enable {
         home.packages = [cfg.package];
-        # Install the desktop entry into ~/.local/share/applications as well as the
-        # package's XDG data directory so launchers that do not inherit the Nix
-        # profile share path (such as DMS/Quickshell) still discover nixgen.
-        xdg.dataFile."applications/nixgen.desktop".source =
-          "${cfg.package}/share/applications/nixgen.desktop";
         xdg.configFile."nixgen/config.toml".source = toml.generate "nixgen-config.toml" {
           system_profile_dir = cfg.systemProfileDir;
           home_profile_dirs = cfg.homeProfileDirs;

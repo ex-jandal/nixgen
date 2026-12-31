@@ -303,10 +303,9 @@ The flake exports =homeManagerModules.default=.
 }
 #+end_src
 
-Enabling the module installs =nixgen= into =home.packages=, writes
+Enabling the module installs =nixgen= into =home.packages= and writes
 =$XDG_CONFIG_HOME/nixgen/config.toml= (normally =~/.config/nixgen/config.toml=) with the selected
-profile directories, and installs =nixgen.desktop= into =~/.local/share/applications= so launchers
-that do not scan the Nix profile share directory can still find nixgen.
+profile directories.
 
 * Terminal UI key bindings (run with =--tui=)
 
