@@ -19,7 +19,7 @@ priv const COL_LINK_NAME: f32 = 180.0
 priv const COL_LINK_TARGET: f32 = 220.0
 priv const COL_ROOT_KIND: f32 = 90.0
 priv const COL_ROOT_PATH: f32 = 320.0
-priv const LOGO_SIZE: f32 = 24.0
+priv const LOGO_SIZE: f32 = 28.0
 
 /// Melange Dark semantic palette matching the terminal UI (`ui.melange_theme`).
 priv struct Palette {
@@ -1955,23 +1955,48 @@ priv fn logo_pt(i: u64, rot: u64, scale: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(LOGO_SIZE * 0.5 + x, LOGO_SIZE * 0.5 + y)
 }
 
-priv fn logo_tri(mut c: ui.canvas.Ctx, rot: u64, i0: u64, i1: u64, i2: u64, ink: ui.Color) {
+priv fn logo_ink(p: ui.canvas.Pt) -> ui.Color {
+    let t = p.y / LOGO_SIZE
+    if t < 0.525 {
+        let top = ui.Color.srgb(78u8, 168u8, 255u8, 1.0)
+        let mid = ui.Color.srgb(31u8, 106u8, 224u8, 1.0)
+        let deep = ui.Color.srgb(7u8, 20u8, 63u8, 1.0)
+        let u = ui.clamp01((t - 0.08) / (0.525 - 0.08))
+        if u < 0.45 {
+            ui.Color.mix_srgb(top, mid, u / 0.45)
+        } else {
+            ui.Color.mix_srgb(mid, deep, (u - 0.45) / 0.55)
+        }
+    } else {
+        let bright = ui.Color.srgb(207u8, 19u8, 34u8, 1.0)
+        let mid = ui.Color.srgb(115u8, 5u8, 13u8, 1.0)
+        let deep = ui.Color.srgb(29u8, 0u8, 2u8, 1.0)
+        let u = ui.clamp01((t - 0.525) / (0.92 - 0.525))
+        if u < 0.35 {
+            ui.Color.mix_srgb(bright, mid, u / 0.35)
+        } else {
+            ui.Color.mix_srgb(mid, deep, (u - 0.35) / 0.65)
+        }
+    }
+}
+
+priv fn logo_tri(mut c: ui.canvas.Ctx, rot: u64, i0: u64, i1: u64, i2: u64) {
     let scale = LOGO_SIZE / 512.0
-    c.tri_solid(logo_pt(i0, rot, scale), logo_pt(i1, rot, scale), logo_pt(i2, rot, scale), ink, 0u32)
+    let a = logo_pt(i0, rot, scale)
+    let b = logo_pt(i1, rot, scale)
+    let p = logo_pt(i2, rot, scale)
+    c.tri(a, b, p, logo_ink(a), logo_ink(b), logo_ink(p), 0u32)
 }
 
 priv fn paint_logo(mut c: ui.canvas.Ctx) {
-    let dark = ui.Color.srgb(82u8, 119u8, 195u8, 1.0)
-    let light = ui.Color.srgb(126u8, 186u8, 228u8, 1.0)
     for rot in 0..6u64 {
-        let ink = if rot % 2u64 == 0u64 { dark } else { light }
-        logo_tri(mut c, rot, 8, 0, 1, ink)
-        logo_tri(mut c, rot, 8, 1, 2, ink)
-        logo_tri(mut c, rot, 8, 2, 3, ink)
-        logo_tri(mut c, rot, 3, 4, 5, ink)
-        logo_tri(mut c, rot, 3, 5, 6, ink)
-        logo_tri(mut c, rot, 3, 6, 7, ink)
-        logo_tri(mut c, rot, 3, 7, 8, ink)
+        logo_tri(mut c, rot, 8, 0, 1)
+        logo_tri(mut c, rot, 8, 1, 2)
+        logo_tri(mut c, rot, 8, 2, 3)
+        logo_tri(mut c, rot, 3, 4, 5)
+        logo_tri(mut c, rot, 3, 5, 6)
+        logo_tri(mut c, rot, 3, 6, 7)
+        logo_tri(mut c, rot, 3, 7, 8)
     }
 }
 
