@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Nix generation explorer and safe cleanup for NixOS, Home Manager, and Devenv.</strong><br>
-  A dense, keyboard-first terminal UI and native desktop GUI written in <a href="https://github.com/grisetio/blood">Blood</a>.
+  A dense, keyboard-first terminal UI and native desktop GUI written in <a href="https://blood-lang.org/">Blood</a>.
 </p>
 
 <p align="center">
@@ -558,5 +558,5 @@ Fixtures currently include:
 
 <p align="center">
   <a href="https://github.com/ex-jandal/nixgen">github.com/ex-jandal/nixgen</a> ·
-  built with <a href="https://github.com/grisetio/blood">Blood</a>
+  built with <a href="https://blood-lang.org/">Blood</a>
 </p>
