@@ -19,7 +19,7 @@
     packages = forAllSystems (system: {
       default = blood-nix.lib.${system}.buildBloodPackage {
         pname = "nixgen";
-        version = "0.1.0";
+        version = "0.2.0";
         src = ./.;
         doLint = true;
         extraTestFlags = ["nix_generation_explorer"];
