@@ -21,8 +21,8 @@ It shows System and Home Manager generations plus Devenv environments with closu
 two closures, estimates reclaimable old-generation space, enumerates GC roots, explains dependency
 chains with =nix why-depends=, supports fuzzy search over generations and Devenv projects, shows
 read-only System, Home Manager, and Devenv overviews, systemd unit detail views, help, and safe
-cleanup actions. Both interfaces support overview filtering and Vim-style key bindings; the
-terminal UI additionally supports yank-path actions through OSC 52.
+cleanup actions. Both interfaces support overview filtering, Vim-style key bindings, and =y=
+yank-path actions (the terminal UI through OSC 52; the native GUI through the system clipboard).
 
 * Screenshots
 
@@ -35,11 +35,26 @@ terminal UI additionally supports yank-path actions through OSC 52.
 #+CAPTION: Links tab with installed flakes, registry aliases, and OS symlinks
 [[./docs/screenshots/links.png]]
 
+* Terminal UI screenshots
+
+#+CAPTION: System generation table in the terminal UI
+[[./docs/screenshots/tui-generations.png]]
+
+#+CAPTION: Closure comparison in the terminal UI
+[[./docs/screenshots/tui-compare.png]]
+
+#+CAPTION: Links tab in the terminal UI
+[[./docs/screenshots/tui-links.png]]
+
+#+CAPTION: Reclaim estimate in the terminal UI
+[[./docs/screenshots/tui-reclaim.png]]
+
 * Native GUI
 
 The default entry point opens a native desktop window. It has System, Home, Devenv, and Links tabs;
-searchable generation lists; a Reload button; Load sizes for closure sizes; Mark and Compare for
-closure diffs; Overview for read-only System, Home Manager, and Devenv details; Why depends for a
+searchable generation lists; a Reload button; automatically background-loaded closure sizes;
+Mark and Compare for closure diffs; Overview for read-only System, Home Manager, and Devenv details;
+Why depends for a
 selected generation or an overview row with a path; GC roots; Reclaim estimate; and the same
 preview-plus-exact-word confirmation workflow for Delete selected, Delete all old, GC, and Optimise.
 In a System overview, select a systemd unit row and press Inspect unit or =Enter= for unit detail.
@@ -65,17 +80,17 @@ Vim-style keys in the native GUI:
 - Main screen: =Space= (or =m=) marks a generation; =c= or =Enter= compares (opens the environment
   overview on the Devenv tab); =o= opens the overview; =w= opens why-depends; =R= opens GC roots;
   =e= opens Reclaim; =d= deletes the selected generation; =D= deletes all old generations; =r=
-  reloads; =s= loads missing closure sizes; =?= toggles help; =q= quits.
+  reloads; =s= loads missing closure sizes; =y= yanks the selected path; =?= toggles help; =q=
+  quits.
 - Detail/overview screens: =j=/=k= and paging navigate selectable rows only (headings and notes are
   skipped); =/= filters rows live; =Enter= inspects a systemd service row (and leaves unit detail);
-  =w= runs why-depends for the selected row path; =r= reloads the overview, unit detail, or GC
-  roots; =h=, =Left=, =Esc=, =o=, or =c= returns.
+  =w= runs why-depends for the selected row path; =y= yanks the selected row path; =r= reloads the
+  overview, unit detail, or GC roots; =h=, =Left=, =Esc=, =o=, or =c= returns.
 - Reclaim screen: =d= deletes the selected old generation, =D= deletes all old generations, =c=
-  collects garbage, =p= optimises the store, =s= loads sizes, =r= reloads, and =e=/=h=/=Esc= returns.
+  collects garbage, =p= optimises the store, =s= loads sizes, =y= yanks the selected store path,
+  =r= reloads, and =e=/=h=/=Esc= returns.
 - Modals: =Enter= submits the confirmation or why-depends prompt; =Esc= cancels. Confirmation still
   requires typing the exact word shown in the preview.
-
-The native GUI has no text clipboard action; use the terminal UI for =y= yank-path.
 
 The GUI does not invoke Nix evaluation, fetch remote flakes, mutate the registry or symlinks, use
 sudo, or run a shell. Window open failures return a clear error suggesting =--tui=. On Linux, the
@@ -124,8 +139,9 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
   =Requires=, =WantedBy=), =Environment= lines, and the raw unit file content. Press =y= to yank
   the selected path, =r= to reload, and =Esc= or =Enter= to return to the System overview.
 - *Closure sizes* — loaded through =nix path-info --json -r -s -S=; cached once per store path and
-  shared across generations, tabs, and reloads. The TUI background worker fills them automatically;
-  in the GUI press *Load sizes* or =s= (Reclaim also queues missing size queries incrementally).
+  shared across generations, tabs, and reloads. Both the TUI and native GUI queue missing paths
+  automatically on open and reload in a background worker, so the UI stays responsive while sizes
+  fill in; press =s= or =Load sizes= to re-queue missing paths.
 - *Comparison* — press =c= to compare the selected generation with the newest one (or the two
   newest when the newest is selected), or mark a generation with =Space= to compare it against the
   selected one. Differences come from =nix store diff-closures=, with added, removed, and changed
@@ -160,10 +176,10 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
   =/etc/nix/nix.conf=, =/etc/static/nix/*=, =/run/current-system=, =/run/booted-system=, and the
   system profile link. Symlink rows show the direct target, resolved final path, and dangling
   status. Press =y= to yank the resolved path (or target/ref when unresolved).
-- *Yank path* — press =y= to copy the selected path through terminal OSC 52 clipboard support:
-  generation store path in list tabs (Devenv project path on the Devenv tab), selected path in the
-  System, Home Manager, Devenv, or unit detail overviews, resolved target path for GC roots, and
-  store path for reclaim rows.
+- *Yank path* — press =y= to copy the selected path through terminal OSC 52 in the terminal UI or
+  through the native system clipboard in the GUI: generation store path in list tabs (Devenv
+  project path on the Devenv tab), selected path in the System, Home Manager, Devenv, or unit
+  detail overviews, resolved target path for GC roots, and store path for reclaim rows.
 - *Help overlay* — press =?= from any view for the scrollable key-binding and safety reference;
   =Esc=, =h=, or =?= closes it and returns to the previous view.
 - *Config* — optional TOML file overrides profile directories; invalid configuration displays a
@@ -204,7 +220,8 @@ environment is headless and reports the missing headers, while =nixgen --tui= re
   =home-manager-<user>.service= units; standalone profile links are still checked first.
 - Devenv environment overview only reads project files and links under =.devenv= and =devenv.nix=.
 - Reclaim estimate and generation sizes are informational only.
-- Yank only emits an OSC 52 clipboard escape sequence to the terminal; no files are written.
+- Yank writes only to the clipboard (system clipboard in the GUI, OSC 52 escape sequence in the
+  terminal UI); no files are written.
 - =nixgen= does not invoke =nixos-rebuild=, =home-manager=, or profile switching commands.
 
 * Requirements
@@ -541,13 +558,13 @@ this exact format; see =fixtures/config-hm-example.toml=.
 - Reclaim estimate sums closure sizes of old System/Home generations; because closures overlap, it
   is an upper bound rather than an exact GC savings number. Pending sizes are reported explicitly.
 - Yank uses OSC 52 in the terminal UI; terminals that disable clipboard writes will ignore the
-  sequence. nixgen itself does not shell out to =xclip=, =wl-copy=, or similar tools. The native GUI
-  currently does not expose a text clipboard action.
-- Native GUI closure-size queries run incrementally, one store path per UI timer tick, so the window
-  keeps redrawing while sizes fill in. Comparisons, why-depends, overview reads, and confirmed
-  cleanup commands still run synchronously on the UI thread when invoked and can pause the window
-  for slow operations. Headless tests cover GUI drawing, Vim key routing, and state transitions
-  without requiring a graphics device.
+  sequence. The native GUI writes the selected path to the system clipboard through the window host.
+  nixgen itself does not shell out to =xclip=, =wl-copy=, or similar tools.
+- Native GUI closure-size queries run in a background worker fed by the event loop, matching the
+  terminal UI, so the window keeps redrawing while sizes fill in. Comparisons, why-depends, overview
+  reads, and confirmed cleanup commands still run synchronously on the UI thread when invoked and
+  can pause the window for slow operations. Headless tests cover GUI drawing, Vim key routing, and
+  state transitions without requiring a graphics device.
 - GC roots are the links under =/nix/var/nix/gcroots=; runtime-only temporary roots and kernel/other
   non-link state are not enumerated.
 - Generation search is fuzzy over displayed metadata (number, kind, date, markers, store path).

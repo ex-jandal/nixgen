@@ -19,6 +19,7 @@ priv const COL_LINK_NAME: f32 = 180.0
 priv const COL_LINK_TARGET: f32 = 220.0
 priv const COL_ROOT_KIND: f32 = 90.0
 priv const COL_ROOT_PATH: f32 = 320.0
+priv const LOGO_SIZE: f32 = 24.0
 
 /// Melange Dark semantic palette matching the terminal UI (`ui.melange_theme`).
 priv struct Palette {
@@ -115,6 +116,7 @@ pub enum KeyAction {
     Optimise
     Reload
     LoadSizes
+    Yank
     ZoomIn
     ZoomOut
     ZoomReset
@@ -144,7 +146,8 @@ pub enum Msg {
     ClearDetailSearch
     Reload
     LoadSizes
-    SizeStep
+    SizeLoaded { store_path: str, size: u64 }
+    SizeFailed { store_path: str, message: str }
     ToggleMark
     Compare
     Overview
@@ -379,9 +382,11 @@ pub struct State {
     pub why_input: str = ""
     pub why_error: str = ""
     pub size_queue: Vec<str> = Vec.new<str>()
+    pub size_outbox: Vec<str> = Vec.new<str>()
     pub size_total: u64 = 0u64
     pub size_errors: u64 = 0u64
     pub size_error: str = ""
+    pub clipboard: Option<str> = .None
     pub zoom_milli: u64 = 1000u64
 }
 
@@ -821,6 +826,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  d / D              delete selected generation / delete all old")
     lines.push("  r                  reload active tab")
     lines.push("  s                  load missing closure sizes incrementally")
+    lines.push("  y                  yank selected path to the system clipboard")
     lines.push("  m                  alias for Space (mark)")
     lines.push("")
     lines.push("Detail and overview screens")
@@ -828,6 +834,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  /                    filter rows live; Esc clears filter first")
     lines.push("  Enter                inspect a systemd service row; back from unit detail")
     lines.push("  w                    why-depends for the selected row with a path")
+    lines.push("  y                    yank selected row path to the system clipboard")
     lines.push("  r                    reload overview / unit detail / GC roots")
     lines.push("  h/Left/Esc/o/c       return")
     lines.push("")
@@ -837,6 +844,7 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  c                    collect garbage")
     lines.push("  p                    optimise Nix store")
     lines.push("  s                    load missing closure sizes incrementally")
+    lines.push("  y                    yank selected old generation store path")
     lines.push("  r / e / Esc          reload / return")
     lines.push("")
     lines.push("Cleanup safety")
@@ -845,8 +853,6 @@ priv fn help_lines() -> Vec<str> {
     lines.push("  Commands use direct argv, never a shell, and never sudo.")
     lines.push("  Current and booted generations, embedded Home Manager rows, and Devenv")
     lines.push("  environments cannot be deleted directly.")
-    lines.push("")
-    lines.push("The native GUI does not have a text clipboard action; use --tui for OSC 52 yank.")
     lines
 }
 
@@ -886,6 +892,11 @@ priv fn reload_generations(mut s: State) needs { nixgen.nix.NixBackend } {
     else if derr.len() > 0 { s.status = "Devenv error: ${derr}" }
     else { s.status = "Reloaded generations" }
     update_matches(mut s)
+    apply_cached_sizes(mut s)
+    start_size_load(mut s)
+    if serr.len() > 0 { s.status = "System error: ${serr}" }
+    else if herr.len() > 0 { s.status = "Home error: ${herr}" }
+    else if derr.len() > 0 { s.status = "Devenv error: ${derr}" }
 }
 
 priv fn load_kind(kind: nixgen.model.Kind) -> (Vec<nixgen.model.Generation>, str) needs { nixgen.nix.NixBackend } {
@@ -933,74 +944,158 @@ priv fn has_path(paths: [str], path: str) -> bool {
     false
 }
 
+priv fn apply_cached_sizes(mut s: State) {
+    for i in 0..s.system.len() {
+        let p = s.system[i].store_path.clone()
+        match nixgen.model.SizeCache.get(s.cache, p) {
+            .Some(size) => nixgen.model.apply_closure_size(mut s.system, p, size),
+            .None => (),
+        }
+    }
+    for i in 0..s.home.len() {
+        let p = s.home[i].store_path.clone()
+        match nixgen.model.SizeCache.get(s.cache, p) {
+            .Some(size) => nixgen.model.apply_closure_size(mut s.home, p, size),
+            .None => (),
+        }
+    }
+    for i in 0..s.devenv.len() {
+        let p = s.devenv[i].store_path.clone()
+        match nixgen.model.SizeCache.get(s.cache, p) {
+            .Some(size) => nixgen.model.apply_closure_size(mut s.devenv, p, size),
+            .None => (),
+        }
+    }
+}
+
 priv fn missing_size_paths(s: State) -> Vec<str> {
     let paths = Vec.new<str>()
     for i in 0..s.system.len() {
         let p = s.system[i].store_path
-        if !has_path(paths.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
+        if !has_path(paths.view_of(), p) && !has_path(s.size_queue.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
             paths.push(p.clone())
         }
     }
     for i in 0..s.home.len() {
         let p = s.home[i].store_path
-        if !has_path(paths.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
+        if !has_path(paths.view_of(), p) && !has_path(s.size_queue.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
             paths.push(p.clone())
         }
     }
     for i in 0..s.devenv.len() {
         let p = s.devenv[i].store_path
-        if !has_path(paths.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
+        if !has_path(paths.view_of(), p) && !has_path(s.size_queue.view_of(), p) && !nixgen.model.SizeCache.contains(s.cache, p) {
             paths.push(p.clone())
         }
     }
     paths
 }
 
-priv fn start_size_load(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    if s.size_queue.len() > 0 {
-        s.status = "Already loading sizes"
-        return move cmds
-    }
+priv fn start_size_load(mut s: State) {
     let paths = missing_size_paths(s)
-    s.size_total = paths.len()
-    s.size_errors = 0u64
-    s.size_error = ""
-    s.size_queue = paths
-    if s.size_total == 0 {
-        s.status = "Closure sizes loaded for all generations"
-        return move cmds
+    if paths.len() == 0 {
+        if s.size_queue.len() > 0 {
+            s.status = "Already loading sizes"
+        } else if s.size_total == 0 {
+            s.status = "Sizes already loaded"
+        } else {
+            finish_size_status(mut s)
+        }
+        return
     }
-    s.status = "Loading sizes 0/${s.size_total}..."
-    cmds.after(std.time.millis(1), Msg.SizeStep)
-    move cmds
+    if s.size_queue.len() == 0 {
+        s.size_errors = 0u64
+        s.size_error = ""
+        s.size_total = paths.len()
+    } else {
+        s.size_total = s.size_queue.len() + paths.len()
+    }
+    for p in paths {
+        s.size_queue.push(p.clone())
+        s.size_outbox.push(p.clone())
+    }
+    let remaining = s.size_queue.len()
+    let done = if s.size_total > remaining { s.size_total - remaining } else { 0u64 }
+    s.status = "Loading sizes ${done}/${s.size_total}..."
 }
 
 priv fn enter_reclaim(mut s: State, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     open_reclaim(mut s)
-    return start_size_load(mut s, move cmds)
+    start_size_load(mut s)
+    move cmds
 }
 
-priv fn fetch_closure_size(path: str) -> (u64, str) needs { nixgen.nix.NixBackend } {
-    try {
-        let size = nixgen.nix.NixBackend.closure_size(path)?
-        (size, "")
-    } catch {
-        nixgen.nix.NixError { message } => (0u64, message)
+/// Takes queued store-path requests for the background size worker.
+pub fn take_size_requests(mut s: State) -> Vec<str> {
+    std.mem.take(mut s.size_outbox)
+}
+
+priv fn remove_pending_size(mut s: State, path: str) {
+    let kept = Vec.with_capacity<str>(s.size_queue.len())
+    for p in s.size_queue {
+        if p != path { kept.push(p.clone()) }
+    }
+    s.size_queue = kept
+}
+
+priv fn finish_size_status(mut s: State) {
+    let remaining = s.size_queue.len()
+    if remaining == 0 {
+        if s.size_errors > 0 {
+            s.status = "Loaded sizes with ${s.size_errors} error(s)"
+        } else if s.size_total > 0 {
+            s.status = "Loaded sizes for ${s.size_total} paths"
+        } else {
+            s.status = "Sizes already loaded"
+        }
+    } else {
+        let done = if s.size_total > remaining { s.size_total - remaining } else { 0u64 }
+        s.status = "Loading sizes ${done}/${s.size_total}..."
     }
 }
 
-priv fn apply_one_size(mut s: State, path: str) needs { nixgen.nix.NixBackend } {
-    if nixgen.model.SizeCache.contains(s.cache, path) { return }
-    let (size, message) = fetch_closure_size(path)
-    if message.len() > 0 {
-        s.size_errors = s.size_errors + 1u64
-        if s.size_error.len() == 0 { s.size_error = message.clone() }
-        return
+/// Takes a pending clipboard payload queued by a yank action.
+pub fn take_clipboard(mut s: State) -> Option<str> {
+    let out = match s.clipboard {
+        .Some(text) => .Some(text.clone()),
+        .None => .None,
     }
-    nixgen.model.SizeCache.insert(mut s.cache, path, size)
-    nixgen.model.apply_closure_size(mut s.system, path, size)
-    nixgen.model.apply_closure_size(mut s.home, path, size)
-    nixgen.model.apply_closure_size(mut s.devenv, path, size)
+    s.clipboard = .None
+    out
+}
+
+priv fn send_worker_msg(out: std.sync.Sink<Msg>, move msg: Msg) -> bool {
+    match out.send(move msg) {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Background worker: runs Nix closure-size queries off the UI thread.
+pub fn size_worker(req_ch: std.sync.Channel<str>, out: std.sync.Sink<Msg>) needs { std.sys.Process } {
+    let cache = nixgen.model.SizeCache.new()
+    loop {
+        let path = try { std.sync.Channel.recv(req_ch)? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        match nixgen.model.SizeCache.get(cache, path) {
+            .Some(size) => {
+                let msg = Msg.SizeLoaded { store_path: path.clone(), size }
+                if !send_worker_msg(out, move msg) { break }
+            },
+            .None => {
+                let store_path = path.clone()
+                let msg: Msg = try {
+                    let size = nixgen.nix.fetch_closure_size(store_path)?
+                    nixgen.model.SizeCache.insert(mut cache, store_path, size)
+                    Msg.SizeLoaded { store_path: store_path.clone(), size }
+                } catch {
+                    nixgen.nix.NixError { message } => Msg.SizeFailed { store_path: store_path.clone(), message },
+                }
+                if !send_worker_msg(out, move msg) { break }
+            },
+        }
+    }
 }
 
 priv fn info_row_text(r: nixgen.ui.DevenvInfoRow) -> str {
@@ -1575,6 +1670,49 @@ priv fn has_selected_path(s: State) -> bool {
     s.detail.rows[s.detail.selected].path.len() > 0
 }
 
+priv fn selected_yank_path(s: State) -> Option<str> {
+    match s.screen {
+        .Main => {
+            if s.tab is .Links {
+                let n = links_count(s)
+                if n == 0 { return .None }
+                let entry = s.links.entries[clamp_index(s.link_selected, n)]
+                if entry.resolved.len() > 0 { return .Some(entry.resolved.clone()) }
+                return .Some(entry.target.clone())
+            }
+            if active_len(s) == 0 { return .None }
+            let g = active_generation(s, clamp_index(s.selected, active_len(s)))
+            if s.tab is .Devenv && g.project.len() > 0 { .Some(g.project.clone()) } else { .Some(g.store_path.clone()) }
+        }
+        .Detail => {
+            if s.detail.selected >= s.detail.rows.len() { return .None }
+            let row = s.detail.rows[s.detail.selected]
+            if row.path.len() > 0 { return .Some(row.path.clone()) }
+            if row.kind is .GcRoot && row.c2.len() > 0 { return .Some(row.c2.clone()) }
+            .None
+        }
+        .Reclaim => {
+            let items = reclaim_items(s)
+            if items.len() == 0 { return .None }
+            .Some(items[clamp_index(s.reclaim_selected, items.len())].generation.store_path.clone())
+        }
+        .Confirm | .WhyPrompt | .Help => .None
+    }
+}
+
+priv fn yank_current(mut s: State) {
+    match selected_yank_path(s) {
+        .Some(path) => {
+            s.clipboard = .Some(path.clone())
+            s.status = "Yanked ${path}"
+        }
+        .None => {
+            s.clipboard = .None
+            s.status = "Nothing to yank"
+        }
+    }
+}
+
 priv fn screen_label(s: Screen) -> str {
     match s {
         .Main => "MAIN"
@@ -1732,6 +1870,7 @@ priv fn bind_keys(s: State, mut v: ui.View<Msg>) {
             bind_char_key(mut v, 'r', ui.Mods {}, .Reload)
             bind_char_key(mut v, 's', ui.Mods {}, .LoadSizes)
             bind_char_key(mut v, 'S', ui.Mods { shift: true }, .LoadSizes)
+            bind_char_key(mut v, 'y', ui.Mods {}, .Yank)
             bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
             bind_char_key(mut v, '?', ui.Mods {}, .Help)
             bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
@@ -1752,6 +1891,7 @@ priv fn bind_keys(s: State, mut v: ui.View<Msg>) {
             bind_char_key(mut v, '/', ui.Mods { shift: true }, .Search)
             bind_char_key(mut v, 'w', ui.Mods {}, .Why)
             bind_char_key(mut v, 'r', ui.Mods {}, .Reload)
+            bind_char_key(mut v, 'y', ui.Mods {}, .Yank)
             bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
             bind_char_key(mut v, '?', ui.Mods {}, .Help)
             bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
@@ -1768,6 +1908,7 @@ priv fn bind_keys(s: State, mut v: ui.View<Msg>) {
             bind_char_key(mut v, 'r', ui.Mods {}, .Reload)
             bind_char_key(mut v, 's', ui.Mods {}, .LoadSizes)
             bind_char_key(mut v, 'S', ui.Mods { shift: true }, .LoadSizes)
+            bind_char_key(mut v, 'y', ui.Mods {}, .Yank)
             bind_char_key(mut v, '?', ui.Mods { shift: true }, .Help)
             bind_char_key(mut v, '?', ui.Mods {}, .Help)
             bind_char_key(mut v, 'q', ui.Mods {}, .Quit)
@@ -1781,6 +1922,56 @@ priv fn bind_keys(s: State, mut v: ui.View<Msg>) {
         }
         .Confirm => ()
         .WhyPrompt => ()
+    }
+}
+
+priv fn logo_local(i: u64) -> (f32, f32) {
+    match i {
+        0 => (-82.0, -8.0)
+        1 => (32.0, 198.0)
+        2 => (-14.0, 204.0)
+        3 => (-48.0, 152.0)
+        4 => (-82.0, 210.0)
+        5 => (-112.0, 214.0)
+        6 => (-132.0, 188.0)
+        7 => (-80.0, 112.0)
+        8 => (-112.0, 42.0)
+        _ => (0.0, 0.0)
+    }
+}
+
+priv fn logo_pt(i: u64, rot: u64, scale: f32) -> ui.canvas.Pt {
+    let (lx, ly) = logo_local(i)
+    let (co, si): (f32, f32) = match rot {
+        0 => (1.0, 0.0)
+        1 => (0.5, 0.8660254)
+        2 => (-0.5, 0.8660254)
+        3 => (-1.0, 0.0)
+        4 => (-0.5, -0.8660254)
+        _ => (0.5, -0.8660254)
+    }
+    let x = (lx * co - ly * si) * scale
+    let y = (lx * si + ly * co) * scale
+    ui.canvas.Pt.new(LOGO_SIZE * 0.5 + x, LOGO_SIZE * 0.5 + y)
+}
+
+priv fn logo_tri(mut c: ui.canvas.Ctx, rot: u64, i0: u64, i1: u64, i2: u64, ink: ui.Color) {
+    let scale = LOGO_SIZE / 512.0
+    c.tri_solid(logo_pt(i0, rot, scale), logo_pt(i1, rot, scale), logo_pt(i2, rot, scale), ink, 0u32)
+}
+
+priv fn paint_logo(mut c: ui.canvas.Ctx) {
+    let dark = ui.Color.srgb(82u8, 119u8, 195u8, 1.0)
+    let light = ui.Color.srgb(126u8, 186u8, 228u8, 1.0)
+    for rot in 0..6u64 {
+        let ink = if rot % 2u64 == 0u64 { dark } else { light }
+        logo_tri(mut c, rot, 8, 0, 1, ink)
+        logo_tri(mut c, rot, 8, 1, 2, ink)
+        logo_tri(mut c, rot, 8, 2, 3, ink)
+        logo_tri(mut c, rot, 3, 4, 5, ink)
+        logo_tri(mut c, rot, 3, 5, 6, ink)
+        logo_tri(mut c, rot, 3, 6, 7, ink)
+        logo_tri(mut c, rot, 3, 7, 8, ink)
     }
 }
 
@@ -1802,6 +1993,9 @@ priv fn draw_title(s: State, mut v: ui.View<Msg>, t: Palette) {
         pad: ui.Insets.xy(10.0, 5.0)
     })
     v.row("title", ui.Box { align: .Center, gap: 10.0, style: bar_style }) { mut v =>
+        v.canvas_static("logo", ui.Size { w: LOGO_SIZE, h: LOGO_SIZE }) { mut c =>
+            paint_logo(mut c)
+        }
         v.text("title", "nixgen", title_style)
         v.text("subtitle", "Nix generation explorer · Vim keys", sub_style)
         v.space()
@@ -1825,9 +2019,9 @@ priv fn draw_status(s: State, mut v: ui.View<Msg>, t: Palette) {
 
 priv fn hint_text(s: State) -> str {
     match s.screen {
-        .Main => if s.tab is .Links { "j/k move  gg/G ends  h/l 1-4 tabs  r reload  ? help  q quit" } else { "j/k move  gg/G ends  ^D/^U page  / search  1-4 tabs  Space mark  ? help  q quit" },
-        .Detail => "j/k move  gg/G ends  ^D/^U page  / filter  Enter unit  w why  r reload  h/Esc back  Ctrl± zoom  ? help",
-        .Reclaim => "j/k move  gg/G ends  d delete  D delete old  c GC  p optimise  s sizes  r reload  Esc/h back",
+        .Main => if s.tab is .Links { "j/k move  gg/G ends  h/l 1-4 tabs  y yank  r reload  ? help  q quit" } else { "j/k move  gg/G ends  ^D/^U page  / search  1-4 tabs  Space mark  y yank  ? help  q quit" },
+        .Detail => "j/k move  gg/G ends  ^D/^U page  / filter  Enter unit  w why  y yank  r reload  h/Esc back  Ctrl± zoom  ? help",
+        .Reclaim => "j/k move  gg/G ends  d delete  D delete old  c GC  p optimise  s sizes  y yank  r reload  Esc/h back",
         .Help => "j/k scroll  gg/G ends  ^D/^U page  Esc/h/? close  q quit",
         .Confirm => "Type the exact word · Enter or Run submits · Esc cancels",
         .WhyPrompt => "Enter dependency path · Enter or Run runs · Esc cancels",
@@ -2646,32 +2840,21 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .LoadSizes => {
-            return start_size_load(mut s, move cmds)
+            start_size_load(mut s)
         }
-        .SizeStep => {
-            if s.size_queue.len() > 0 {
-                let queued: Option<str> = try { Option<str>.Some(s.size_queue.pop()?) } catch {
-                    NotFound {} => Option<str>.None,
-                }
-                match queued {
-                    .Some(path) => apply_one_size(mut s, path)
-                    .None => ()
-                }
-            }
-            let remaining = s.size_queue.len()
-            if remaining == 0 {
-                if s.size_total == 0 {
-                    s.status = "Sizes already loaded"
-                } else if s.size_errors > 0 {
-                    s.status = "Loaded sizes with ${s.size_errors} error(s)"
-                } else {
-                    s.status = "Loaded sizes for ${s.size_total} paths"
-                }
-            } else {
-                let done = s.size_total - remaining
-                s.status = "Loading sizes ${done}/${s.size_total}..."
-                cmds.after(std.time.millis(1), Msg.SizeStep)
-            }
+        .SizeLoaded { store_path, size } => {
+            nixgen.model.SizeCache.insert(mut s.cache, store_path, size)
+            nixgen.model.apply_closure_size(mut s.system, store_path, size)
+            nixgen.model.apply_closure_size(mut s.home, store_path, size)
+            nixgen.model.apply_closure_size(mut s.devenv, store_path, size)
+            remove_pending_size(mut s, store_path)
+            finish_size_status(mut s)
+        }
+        .SizeFailed { store_path, message } => {
+            s.size_errors = s.size_errors + 1u64
+            if s.size_error.len() == 0 { s.size_error = message.clone() }
+            remove_pending_size(mut s, store_path)
+            finish_size_status(mut s)
         }
         .ToggleMark => {
             toggle_mark(mut s)
@@ -2939,7 +3122,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
                 .LoadSizes => {
                     if s.screen is .Main || s.screen is .Reclaim {
-                        return start_size_load(mut s, move cmds)
+                        start_size_load(mut s)
+                    }
+                }
+                .Yank => {
+                    if s.screen is .Main || s.screen is .Detail || s.screen is .Reclaim {
+                        yank_current(mut s)
                     }
                 }
                 .ZoomIn => {
@@ -3009,7 +3197,7 @@ priv fn apply_zoom(
     target
 }
 
-pub fn run_gui() -> u8 needs { nixgen.nix.NixBackend, ui.WindowHost } {
+pub fn run_gui() -> u8 needs { nixgen.nix.NixBackend, ui.WindowHost, std.sys.Process, std.tasks.Tasks } {
     let w0 = 1280.0
     let h0 = 820.0
     let sh = ui.Window.open(w0, h0, "nixgen", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
@@ -3017,29 +3205,73 @@ pub fn run_gui() -> u8 needs { nixgen.nix.NixBackend, ui.WindowHost } {
     let handle = sh.host_handle()
     let w = ui.Scene.new<Msg>(w0, h0)
     let state = initial_state()
-    let applied_zoom = 1000u64
-    let ev = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-    let text = ui.OutlineText {}
-    let init_kind = w.step_host_with(state, mut sh, draw)
-    if !(init_kind is .Idle) {
-        let _ = sh.present(mut w, init_kind, w.wants_frame())
-    }
-    let open = true
-    while open && !w.quit {
-        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
-        open = sh.poll_inputs_with(16u64, mut into, mut w, mut state, text, draw, on)
-        if state.zoom_milli != applied_zoom {
-            let target = state.zoom_milli
-            let now = apply_zoom(mut sh, mut w, mut state, handle, applied_zoom, target)
-            applied_zoom = now
+    let req_ch = std.sync.Channel.unbounded<str>()
+    let req_sink = req_ch.sink()
+    let res_ch = std.sync.Channel.unbounded<Msg>()
+    let res_sink = res_ch.sink()
+    scope {
+        let worker = fork {
+            size_worker(req_ch, res_sink)
         }
-        if open && !w.quit {
-            let kind = w.step_host_with(state, mut sh, draw)
-            if !(kind is .Idle) || sh.has_pending_submit() {
-                let _ = sh.present(mut w, kind, w.wants_frame())
+        let initial_reqs = take_size_requests(mut state)
+        for p in initial_reqs {
+            let _ = req_sink.send(p.clone())
+        }
+        let applied_zoom = 1000u64
+        let ev = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        let text = ui.OutlineText {}
+        let init_kind = w.step_host_with(state, mut sh, draw)
+        if !(init_kind is .Idle) {
+            let _ = sh.present(mut w, init_kind, w.wants_frame())
+        }
+        let open = true
+        while open && !w.quit {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            open = sh.poll_inputs_with(16u64, mut into, mut w, mut state, text, draw, on)
+            let clip = take_clipboard(mut state)
+            match clip {
+                .Some(clip_text) => {
+                    if !sh.clipboard_write(clip_text) {
+                        state.status = "Clipboard write failed"
+                        w.invalidate()
+                    }
+                }
+                .None => (),
+            }
+            let reqs = take_size_requests(mut state)
+            for p in reqs {
+                let _ = req_sink.send(p.clone())
+            }
+            while true {
+                let got = res_ch.try_recv()
+                match got {
+                    .Ok(msg) => {
+                        let _ = on(mut state, move msg, ui.Cmds.new<Msg>())
+                        w.invalidate()
+                    }
+                    .Err(_) => break,
+                }
+            }
+            if state.zoom_milli != applied_zoom {
+                let target = state.zoom_milli
+                let now = apply_zoom(mut sh, mut w, mut state, handle, applied_zoom, target)
+                applied_zoom = now
+            }
+            if open && !w.quit {
+                let kind = w.step_host_with(state, mut sh, draw)
+                if !(kind is .Idle) || sh.has_pending_submit() {
+                    let _ = sh.present(mut w, kind, w.wants_frame())
+                }
             }
         }
+        res_ch.close()
+        req_ch.close()
+        let _ = std.tasks.Task.join(move worker)
     }
+    std.sync.Sink.release(move req_sink)
+    std.sync.Sink.release(move res_sink)
+    let _ = std.sync.Channel.into_vec(move req_ch)
+    let _ = std.sync.Channel.into_vec(move res_ch)
     sh.close()
     0u8
 }
