@@ -17,6 +17,8 @@
   <img alt="NixOS" src="https://img.shields.io/badge/NixOS-flakes-5277c3?style=flat-square&amp;logo=nixos&amp;logoColor=white">
 </p>
 
+[![ex-jandal/nixgen, explained in a one-minute video](https://gitdiagram.com/api/video/file?username=ex-jandal&repo=nixgen&format=poster)](https://gitdiagram.com/ex-jandal/nixgen/video)
+
 <p align="center">
   <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
